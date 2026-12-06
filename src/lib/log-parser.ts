@@ -516,6 +516,12 @@ let cached: { raw: string; parsed: ParsedLog } | null = null;
  * being polled) is parsed from where the last call stopped instead of from the start. The last
  * trace is also memoized, since the inline log tab and the full viewer render the same one.
  */
+/** Drops the remembered trace so nothing from one session survives into the next. */
+export function resetLogParserCache(): void {
+  checkpoint = null;
+  cached = null;
+}
+
 export function parseJobLogCached(raw: string): ParsedLog {
   if (cached?.raw === raw) return cached.parsed;
 
