@@ -511,17 +511,17 @@ export function parseJobLog(raw: string): ParsedLog {
 let checkpoint: { prefix: string; parser: LogParser } | null = null;
 let cached: { raw: string; parsed: ParsedLog } | null = null;
 
-/**
- * Same result as `parseJobLog`, but a trace that only grew since the previous call (a running job
- * being polled) is parsed from where the last call stopped instead of from the start. The last
- * trace is also memoized, since the inline log tab and the full viewer render the same one.
- */
 /** Drops the remembered trace so nothing from one session survives into the next. */
 export function resetLogParserCache(): void {
   checkpoint = null;
   cached = null;
 }
 
+/**
+ * Same result as `parseJobLog`, but a trace that only grew since the previous call (a running job
+ * being polled) is parsed from where the last call stopped instead of from the start. The last
+ * trace is also memoized, since the inline log tab and the full viewer render the same one.
+ */
 export function parseJobLogCached(raw: string): ParsedLog {
   if (cached?.raw === raw) return cached.parsed;
 
