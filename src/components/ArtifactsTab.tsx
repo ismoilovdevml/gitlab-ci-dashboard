@@ -1,12 +1,11 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { Download, Trash2, Clock, HardDrive, FileArchive, ChevronDown, ChevronRight, File, ExternalLink, CheckCircle, XCircle, AlertCircle } from 'lucide-react';
-import { useDashboardStore } from '@/store/dashboard-store';
+import { Download, Trash2, Clock, HardDrive, FileArchive, ChevronDown, ChevronRight, File, ExternalLink } from 'lucide-react';
 import { getGitLabAPIAsync, JobArtifact } from '@/lib/gitlab-api';
 import { formatRelativeTime, formatBytes } from '@/lib/utils';
-import { useTheme } from '@/hooks/useTheme';
 import { useNotifications } from '@/hooks/useNotifications';
+import { StatusIcon } from './ui/StatusBadge';
 import DeleteConfirmDialog from './DeleteConfirmDialog';
 
 interface CommitInfo {
@@ -23,6 +22,8 @@ interface GroupedArtifact {
   status: string;
   ref: string;
   createdAt: string;
+  /** The job page on the configured GitLab instance, as GitLab reported it. */
+  webUrl: string | null;
   commit: CommitInfo | null;
   artifacts: {
     filename: string;
@@ -32,8 +33,6 @@ interface GroupedArtifact {
 }
 
 export default function ArtifactsTab() {
-  const { } = useDashboardStore();
-  const { theme, textPrimary, textSecondary, card } = useTheme();
   const { notifySuccess, notifyError } = useNotifications();
   const [artifacts, setArtifacts] = useState<JobArtifact[]>([]);
   const [loading, setLoading] = useState(true);
@@ -89,6 +88,7 @@ export default function ArtifactsTab() {
           status: artifact.status,
           ref: artifact.ref,
           createdAt: artifact.created_at,
+          webUrl: artifact.web_url || null,
           commit: artifact.commit,
           artifacts: artifactFiles,
           totalSize: artifactFiles.reduce((sum, f) => sum + f.size, 0)
@@ -170,7 +170,7 @@ export default function ArtifactsTab() {
     try {
       const api = await getGitLabAPIAsync();
       await api.deleteArtifacts(group.projectId, group.jobId);
-      setArtifacts(artifacts.filter(a => a.id !== group.jobId));
+      setArtifacts((prev) => prev.filter((a) => a.id !== group.jobId));
       notifySuccess('Deleted', `Artifacts from ${group.jobName} deleted`);
       setDeleteDialog({ isOpen: false, group: null });
     } catch (error) {
@@ -193,24 +193,12 @@ export default function ArtifactsTab() {
     }
   };
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'success':
-        return <CheckCircle className="w-4 h-4 text-green-500" />;
-      case 'failed':
-        return <XCircle className="w-4 h-4 text-red-500" />;
-      default:
-        return <AlertCircle className="w-4 h-4 text-zinc-500" />;
-    }
-  };
-
-
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
+      <div className="flex min-h-[400px] items-center justify-center">
         <div className="flex flex-col items-center gap-3">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500"></div>
-          <div className={textSecondary}>Loading artifacts...</div>
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-gl-border border-t-gl-blue" />
+          <div className="text-gl-text-subtle">Loading artifacts...</div>
         </div>
       </div>
     );
@@ -218,204 +206,144 @@ export default function ArtifactsTab() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className={`text-3xl font-bold mb-2 ${textPrimary}`}>Artifacts</h1>
-          <p className={textSecondary}>
-            {groupedArtifacts.length} job{groupedArtifacts.length !== 1 ? 's' : ''} with artifacts
-          </p>
-        </div>
+      <div>
+        <h1 className="text-2xl font-semibold text-gl-text">Artifacts</h1>
+        <p className="mt-1 text-gl-text-subtle">
+          <span className="tabular">{groupedArtifacts.length}</span> job{groupedArtifacts.length !== 1 ? 's' : ''} with
+          artifacts
+        </p>
       </div>
 
       {groupedArtifacts.length === 0 ? (
-        <div className={`rounded-xl p-12 text-center ${card} ${
-          theme === 'light' ? 'shadow-xs' : ''
-        }`}>
-          <FileArchive className={`w-16 h-16 mx-auto mb-4 ${
-            theme === 'light' ? 'text-[#86868b]' : 'text-zinc-600'
-          }`} />
-          <h3 className={`text-lg font-semibold mb-2 ${textPrimary}`}>No Artifacts Found</h3>
-          <p className={textSecondary}>No job artifacts available across your projects</p>
+        <div className="rounded-lg border border-gl-border bg-gl-card p-12 text-center">
+          <FileArchive className="mx-auto mb-3 h-10 w-10 text-gl-text-muted" aria-hidden />
+          <h3 className="mb-1 font-semibold text-gl-text">No Artifacts Found</h3>
+          <p className="text-gl-text-subtle">No job artifacts available across your projects</p>
         </div>
       ) : (
-        <div className={`rounded-xl overflow-x-auto ${card} ${
-          theme === 'light' ? 'shadow-xs' : 'border border-zinc-800'
-        }`}>
+        <div className="overflow-x-auto rounded-lg border border-gl-border bg-gl-card">
           {/* Keeps the columns readable on narrow screens; the card scrolls instead. */}
           <div className="min-w-[880px]">
-          {/* Table Header */}
-          <div className={`grid grid-cols-12 gap-4 px-6 py-3 text-xs font-medium ${textSecondary} ${
-            theme === 'light' ? 'bg-gray-50 border-b border-gray-200' : 'bg-zinc-900/50 border-b border-zinc-800'
-          }`}>
-            <div className="col-span-1"></div>
-            <div className="col-span-4">Job</div>
-            <div className="col-span-2 text-center">Size</div>
-            <div className="col-span-2 text-center">Created</div>
-            <div className="col-span-3 text-right">Actions</div>
-          </div>
+            <div className="grid grid-cols-12 gap-4 border-b border-gl-border bg-gl-subtle px-4 py-2 text-xs font-semibold text-gl-text-subtle">
+              <div className="col-span-1"></div>
+              <div className="col-span-4">Job</div>
+              <div className="col-span-2 text-right">Size</div>
+              <div className="col-span-2 text-right">Created</div>
+              <div className="col-span-3 text-right">Actions</div>
+            </div>
 
-          {/* Table Body */}
-          <div className="divide-y divide-zinc-800">
-            {groupedArtifacts.map((group) => {
-              const isExpanded = expandedJobs.has(group.jobId);
-              const isDownloading = downloadingIds.has(group.jobId);
-              const isDeleting = deletingIds.has(group.jobId);
+            <div className="divide-y divide-gl-border">
+              {groupedArtifacts.map((group) => {
+                const isExpanded = expandedJobs.has(group.jobId);
+                const isDownloading = downloadingIds.has(group.jobId);
+                const isDeleting = deletingIds.has(group.jobId);
 
-              return (
-                <div key={group.jobId}>
-                  {/* Job Row */}
-                  <div className={`grid grid-cols-12 gap-4 px-6 py-4 items-center transition-colors ${
-                    theme === 'light' ? 'hover:bg-gray-50' : 'hover:bg-zinc-900/30'
-                  }`}>
-                    {/* Expand Button */}
-                    <div className="col-span-1">
-                      <button
-                        onClick={() => toggleExpand(group.jobId)}
-                        className={`p-1 rounded transition-colors ${
-                          theme === 'light' ? 'hover:bg-gray-200' : 'hover:bg-zinc-800'
-                        }`}
-                      >
-                        {isExpanded ? (
-                          <ChevronDown className="w-4 h-4" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4" />
-                        )}
-                      </button>
-                      <span className={`ml-2 text-xs ${textSecondary}`}>
-                        {group.artifacts.length} file{group.artifacts.length !== 1 ? 's' : ''}
-                      </span>
-                    </div>
+                return (
+                  <div key={group.jobId}>
+                    <div className="grid grid-cols-12 items-center gap-4 px-4 py-3 hover:bg-gl-hover">
+                      <div className="col-span-1 flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(group.jobId)}
+                          aria-expanded={isExpanded}
+                          aria-label={isExpanded ? 'Collapse files' : 'Expand files'}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover"
+                        >
+                          {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                        </button>
+                        <span className="tabular text-xs text-gl-text-subtle">
+                          {group.artifacts.length} file{group.artifacts.length !== 1 ? 's' : ''}
+                        </span>
+                      </div>
 
-                    {/* Job Info */}
-                    <div className="col-span-4">
-                      <div className="flex items-start gap-3">
-                        {getStatusIcon(group.status)}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className={`font-medium ${textPrimary}`}>{group.jobName}</span>
-                            <span className={`text-xs px-2 py-0.5 rounded font-mono ${
-                              theme === 'light' ? 'bg-gray-100 text-gray-600' : 'bg-zinc-800 text-zinc-400'
-                            }`}>
-                              #{group.jobId}
-                            </span>
-                          </div>
-                          <div className={`text-xs ${textSecondary} truncate`}>
-                            {group.projectName}
-                          </div>
-                          <div className={`text-xs ${textSecondary} font-mono mt-1`}>
-                            {group.ref}
+                      <div className="col-span-4">
+                        <div className="flex items-start gap-2">
+                          <span className="mt-0.5" title={group.status}>
+                            <StatusIcon status={group.status} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-semibold text-gl-text">{group.jobName}</span>
+                              <span className="tabular font-mono text-xs text-gl-text-subtle">#{group.jobId}</span>
+                            </div>
+                            <div className="truncate text-xs text-gl-text-subtle">{group.projectName}</div>
+                            <div className="mt-0.5 truncate font-mono text-xs text-gl-text-subtle">{group.ref}</div>
                           </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Size */}
-                    <div className="col-span-2 text-center">
-                      <div className={`flex items-center justify-center gap-1 ${textPrimary}`}>
-                        <HardDrive className="w-3 h-3" />
-                        <span className="text-sm font-medium">{formatBytes(group.totalSize)}</span>
+                      <div className="col-span-2 flex items-center justify-end gap-1 text-gl-text">
+                        <HardDrive className="h-3.5 w-3.5 text-gl-text-subtle" aria-hidden />
+                        <span className="tabular text-sm">{formatBytes(group.totalSize)}</span>
                       </div>
-                    </div>
 
-                    {/* Created */}
-                    <div className="col-span-2 text-center">
-                      <div className={`flex items-center justify-center gap-1 ${textSecondary}`}>
-                        <Clock className="w-3 h-3" />
-                        <span className="text-sm">{formatRelativeTime(group.createdAt)}</span>
+                      <div className="col-span-2 flex items-center justify-end gap-1 text-gl-text-subtle">
+                        <Clock className="h-3.5 w-3.5" aria-hidden />
+                        <span className="tabular text-sm">{formatRelativeTime(group.createdAt)}</span>
                       </div>
-                    </div>
 
-                    {/* Actions */}
-                    <div className="col-span-3 flex items-center justify-end gap-2">
-                      <button
-                        onClick={() => window.open(`https://gitlab.com/${group.projectName}/-/jobs/${group.jobId}`, '_blank')}
-                        className={`p-2 rounded-lg transition-colors ${
-                          theme === 'light' ? 'hover:bg-gray-100 text-gray-600' : 'hover:bg-zinc-800 text-zinc-400'
-                        }`}
-                        title="Open in GitLab"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDownload(group)}
-                        disabled={isDownloading || isDeleting}
-                        className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
-                          isDownloading
-                            ? 'bg-blue-500/20 text-blue-400 cursor-not-allowed'
-                            : theme === 'light'
-                            ? 'bg-blue-500 text-white hover:bg-blue-600'
-                            : 'bg-blue-500 text-white hover:bg-blue-600'
-                        }`}
-                        title="Download artifacts"
-                      >
-                        <Download className="w-4 h-4" />
-                        {isDownloading ? 'Downloading...' : 'Download'}
-                      </button>
-                      <button
-                        onClick={() => handleDeleteClick(group)}
-                        disabled={isDeleting || isDownloading}
-                        className={`p-2 rounded-lg transition-colors ${
-                          isDeleting
-                            ? 'text-red-500 opacity-50 cursor-not-allowed'
-                            : theme === 'light'
-                            ? 'hover:bg-red-50 text-red-500'
-                            : 'hover:bg-red-500/10 text-red-500'
-                        }`}
-                        title="Delete artifacts"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Expanded Artifact Files */}
-                  {isExpanded && (
-                    <div className={`px-6 py-3 ${
-                      theme === 'light' ? 'bg-gray-50/50' : 'bg-zinc-900/20'
-                    }`}>
-                      <div className="ml-6 space-y-2">
-                        {group.artifacts.map((artifact, idx) => (
-                          <div
-                            key={idx}
-                            className={`flex items-center gap-3 px-4 py-2 rounded-lg ${
-                              theme === 'light' ? 'bg-white border border-gray-200' : 'bg-zinc-900 border border-zinc-800'
-                            }`}
+                      <div className="col-span-3 flex items-center justify-end gap-2">
+                        {group.webUrl && (
+                          <a
+                            href={group.webUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text"
+                            title="Open in GitLab"
+                            aria-label="Open in GitLab"
                           >
-                            <File className="w-4 h-4 text-orange-500" />
-                            <span className={`flex-1 text-sm font-mono ${textPrimary}`}>
-                              {artifact.filename}
-                            </span>
-                            <span className={`text-xs ${textSecondary}`}>
-                              {formatBytes(artifact.size)}
-                            </span>
-                          </div>
-                        ))}
-
-                        {/* Commit Info */}
-                        {group.commit && (
-                          <div className={`px-4 py-3 rounded-lg border-l-2 border-orange-500 ${
-                            theme === 'light' ? 'bg-orange-50/50' : 'bg-orange-500/5'
-                          }`}>
-                            <div className={`text-xs ${textSecondary}`}>
-                              <span className={`font-mono ${textPrimary}`}>
-                                {group.commit.short_id}
-                              </span>{' '}
-                              {group.commit.title}
-                            </div>
-                            {group.commit.author_name && (
-                              <div className={`text-xs mt-1 ${textSecondary}`}>
-                                by {group.commit.author_name}
-                              </div>
-                            )}
-                          </div>
+                            <ExternalLink className="h-4 w-4" aria-hidden />
+                          </a>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleDownload(group)}
+                          disabled={isDownloading || isDeleting}
+                          className="inline-flex h-8 items-center gap-2 rounded-md border border-gl-border-strong bg-gl-raised px-3 text-sm text-gl-text hover:bg-gl-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          title="Download artifacts"
+                        >
+                          <Download className="h-4 w-4" aria-hidden />
+                          {isDownloading ? 'Downloading...' : 'Download'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteClick(group)}
+                          disabled={isDeleting || isDownloading}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gl-border-strong bg-gl-raised text-gl-danger hover:bg-gl-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
+                          title="Delete artifacts"
+                          aria-label="Delete artifacts"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden />
+                        </button>
                       </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+
+                    {isExpanded && (
+                      <div className="border-t border-gl-border bg-gl-subtle px-4 py-3">
+                        <div className="ml-8 space-y-2">
+                          <ul className="divide-y divide-gl-border rounded-lg border border-gl-border bg-gl-card">
+                            {group.artifacts.map((artifact, idx) => (
+                              <li key={idx} className="flex items-center gap-3 px-3 py-2">
+                                <File className="h-4 w-4 text-gl-text-subtle" aria-hidden />
+                                <span className="flex-1 font-mono text-sm text-gl-text">{artifact.filename}</span>
+                                <span className="tabular text-xs text-gl-text-subtle">{formatBytes(artifact.size)}</span>
+                              </li>
+                            ))}
+                          </ul>
+
+                          {group.commit && (
+                            <div className="rounded-lg border border-gl-border bg-gl-card px-3 py-2 text-xs text-gl-text-subtle">
+                              <span className="font-mono text-gl-link">{group.commit.short_id}</span> {group.commit.title}
+                              {group.commit.author_name && <div className="mt-1">by {group.commit.author_name}</div>}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
