@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import LogViewer from '../LogViewer';
 
 const E = '\x1b';
@@ -13,7 +13,6 @@ const TRACE = [
 ].join('\n');
 
 describe('LogViewer', () => {
-  afterEach(() => jest.useRealTimers());
 
   it('renders the parsed log with counts and no raw escape codes', () => {
     render(<LogViewer logs={TRACE} jobName="lint" onClose={jest.fn()} />);
@@ -48,28 +47,33 @@ describe('LogViewer', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('refreshes a running job and follows the end until auto-scroll is turned off', async () => {
-    jest.useFakeTimers();
+  it('follows the end of a running log until auto-scroll is turned off', () => {
     const scrollHeight = jest.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
-    const onRefreshLogs = jest.fn().mockResolvedValue(undefined);
     try {
-      const { rerender } = render(
-        <LogViewer logs="a" jobName="lint" jobStatus="running" onClose={jest.fn()} onRefreshLogs={onRefreshLogs} />,
-      );
+      const { rerender } = render(<LogViewer logs="a" jobName="lint" jobStatus="running" onClose={jest.fn()} />);
       const scroller = document.getElementById('log-container') as HTMLElement;
       expect(scroller.scrollTop).toBe(900);
 
-      await act(async () => {
-        jest.advanceTimersByTime(3000);
-      });
-      expect(onRefreshLogs).toHaveBeenCalledTimes(1);
-
-      fireEvent.click(screen.getByTitle('Auto-scroll to bottom'));
+      const follow = screen.getByTitle('Auto-scroll to bottom');
+      expect(follow).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(follow);
+      expect(follow).toHaveAttribute('aria-pressed', 'false');
       scroller.scrollTop = 0;
-      rerender(<LogViewer logs={'a\nb'} jobName="lint" jobStatus="running" onClose={jest.fn()} onRefreshLogs={onRefreshLogs} />);
+      rerender(<LogViewer logs={'a\nb'} jobName="lint" jobStatus="running" onClose={jest.fn()} />);
       expect(scroller.scrollTop).toBe(0);
     } finally {
       scrollHeight.mockRestore();
     }
+  });
+
+  it('shows an empty trace instead of nothing', () => {
+    render(<LogViewer logs="" jobName="lint" jobStatus="pending" onClose={jest.fn()} />);
+    expect(screen.getByText('Job Logs: lint')).toBeInTheDocument();
+    expect(screen.getByText('No log output yet')).toBeInTheDocument();
+  });
+
+  it('uses no emoji in its controls', () => {
+    render(<LogViewer logs={TRACE} jobName="lint" jobStatus="running" onClose={jest.fn()} />);
+    expect(document.body.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 });
