@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-/* ThemeProvider toggles `.dark` / `.light` on <html>; keep v3's class-based `dark:` behaviour. */
+/* useThemeClass (and the bootstrap script in layout.tsx) toggles `.dark` / `.light` on <html>; keep v3's class-based `dark:` behaviour. */
 @custom-variant dark (&:is(.dark *));
 
 /*

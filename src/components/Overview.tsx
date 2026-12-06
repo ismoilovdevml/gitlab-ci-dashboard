@@ -1,12 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, AlertTriangle, CheckCircle, Clock, GitBranch, Info, Search, XCircle } from 'lucide-react';
 import StatsCard from './StatsCard';
-import PipelineDetailsModal from './PipelineDetailsModal';
-import PipelineListModal from './PipelineListModal';
-import JobDetailsModal from './JobDetailsModal';
 import { StatusBadge, StatusIcon } from './ui/StatusBadge';
+
+// Modals load on first open, keeping them out of the initial bundle.
+const PipelineDetailsModal = lazy(() => import('./PipelineDetailsModal'));
+const PipelineListModal = lazy(() => import('./PipelineListModal'));
+const JobDetailsModal = lazy(() => import('./JobDetailsModal'));
 import { useDashboardStore } from '@/store/dashboard-store';
 import { getGitLabAPIAsync, GITLAB_NOT_CONFIGURED_MESSAGE, isAbortError } from '@/lib/gitlab-api';
 import type { Job, Pipeline, Project } from '@/lib/gitlab-api';
@@ -441,29 +443,31 @@ export default function Overview() {
         </SectionCard>
       </div>
 
-      {showPipelineList && (
-        <PipelineListModal
-          title={showPipelineList.title}
-          status={showPipelineList.status}
-          onClose={() => setShowPipelineList(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showPipelineList && (
+          <PipelineListModal
+            title={showPipelineList.title}
+            status={showPipelineList.status}
+            onClose={() => setShowPipelineList(null)}
+          />
+        )}
 
-      {selectedPipeline && (
-        <PipelineDetailsModal
-          pipeline={selectedPipeline}
-          projectId={selectedPipeline.project_id}
-          onClose={() => setSelectedPipeline(null)}
-        />
-      )}
+        {selectedPipeline && (
+          <PipelineDetailsModal
+            pipeline={selectedPipeline}
+            projectId={selectedPipeline.project_id}
+            onClose={() => setSelectedPipeline(null)}
+          />
+        )}
 
-      {selectedJob && (
-        <JobDetailsModal
-          job={selectedJob}
-          projectId={selectedJob.pipeline.project_id}
-          onClose={() => setSelectedJob(null)}
-        />
-      )}
+        {selectedJob && (
+          <JobDetailsModal
+            job={selectedJob}
+            projectId={selectedJob.pipeline.project_id}
+            onClose={() => setSelectedJob(null)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

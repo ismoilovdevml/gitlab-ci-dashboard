@@ -7,7 +7,7 @@ const SESSION_COOKIE_NAME = 'gitlab_dashboard_session';
 const PUBLIC_ROUTES = ['/login', '/api/auth/login'];
 
 // API routes that don't require authentication
-const PUBLIC_API_ROUTES = ['/api/auth/login', '/api/webhook/gitlab', '/api/setup', '/api/version'];
+const PUBLIC_API_ROUTES = ['/api/auth/login', '/api/webhook/gitlab', '/api/setup', '/api/version', '/api/health'];
 
 // A single path segment that cannot be a dot segment ("." or "..").
 const SEGMENT = '[A-Za-z0-9][A-Za-z0-9._-]*';
