@@ -9,10 +9,10 @@ on:
 permissions:
   contents: read
 
-# Cancel in-progress runs for same workflow
+# Superseded pull request runs are cancelled; pushes to dev always finish.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_VERSION: '24'
@@ -43,6 +43,9 @@ jobs:
     - name: Lint code
       run: npm run lint
 
+    - name: Lint shell scripts
+      run: shellcheck scripts/*.sh
+
     # next build only type-checks files reachable from the app; this also covers
     # test files and prisma/seed.ts.
     - name: Type check
@@ -51,7 +54,7 @@ jobs:
     - name: Run tests
       run: npm run test
 
-    # Builds with a canary GitLab token and fails if it reaches the client bundle
+    # Builds with canary secrets and fails if any reaches the client bundle or prerendered pages
     - name: Build and check client bundle
       run: npm run check:bundle
       env:

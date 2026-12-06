@@ -1,12 +1,30 @@
+# GitLab CI/CD Dashboard: PostgreSQL + Redis + the app.
+# Secrets come from .env next to this file (create it with scripts/generate-env.sh);
+# `docker compose` refuses to start when a required one is missing.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  init: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *default-logging
+
 services:
   # PostgreSQL Database
   postgres:
+    <<: *hardening
     image: postgres:17-alpine
     container_name: gitlab-dashboard-postgres
-    restart: unless-stopped
+    stop_grace_period: 60s
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-gitlab_dashboard}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (run scripts/generate-env.sh)}
       POSTGRES_DB: ${POSTGRES_DB:-gitlab_dashboard}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -17,19 +35,34 @@ services:
     expose:
       - "5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gitlab_dashboard}"]
+      # $$ defers expansion to the container shell, which has the real values.
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 30s
     networks:
       - gitlab-dashboard-network
 
   # Redis Cache
   redis:
-    image: redis:alpine
+    <<: *hardening
+    image: redis:7-alpine
     container_name: gitlab-dashboard-redis
-    restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    stop_grace_period: 30s
+    environment:
+      # Read by the healthcheck's redis-cli, so the password never appears in a process list.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env (run scripts/generate-env.sh)}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env (run scripts/generate-env.sh)}
     volumes:
       - redis_data:/data
     # SECURITY: Only expose to internal network, not to host
@@ -39,18 +72,21 @@ services:
     expose:
       - "6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "-a", "${REDIS_PASSWORD}", "ping"]
+      # redis-cli exits 0 even on NOAUTH/WRONGPASS, so require an actual PONG.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
     networks:
       - gitlab-dashboard-network
 
   # Next.js Application
   app:
+    <<: *hardening
     image: ismoilovdevml/gitlab-ci-dashboard:latest
     container_name: gitlab-dashboard-app
-    restart: unless-stopped
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -58,26 +94,38 @@ services:
         condition: service_healthy
     environment:
       # Database
-      DATABASE_URL: postgresql://${POSTGRES_USER:-gitlab_dashboard}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gitlab_dashboard}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-gitlab_dashboard}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-gitlab_dashboard}?schema=public
 
       # Redis
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
 
       # App Config
       NODE_ENV: ${NODE_ENV:-production}
 
       # Admin User (Auto-created on first run)
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
 
       # Security
-      SESSION_SECRET: ${SESSION_SECRET}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env (run scripts/generate-env.sh)}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
       GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET:-}
+
+      # Behind a reverse proxy: "true" or the number of proxy hops, so X-Forwarded-For is
+      # trusted for per-client rate limits. Leave empty when the app is reached directly.
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # "true" allows alert webhooks to private/intranet addresses (blocked by default).
+      ALLOW_PRIVATE_WEBHOOK_TARGETS: ${ALLOW_PRIVATE_WEBHOOK_TARGETS:-}
     # DASHBOARD_PORT: PORT, IPV4:PORT or [IPV6]:PORT (e.g. 127.0.0.1:3000)
     ports:
       - "${DASHBOARD_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     networks:
       - gitlab-dashboard-network
 

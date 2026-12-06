@@ -28,8 +28,9 @@ export default function PwaProvider({ children }: { children: ReactNode }) {
       swUrl={SW_URL}
       disable={process.env.NODE_ENV === 'development' || !supported}
       // Classic worker: browsers fetch module worker scripts without credentials, so an
-      // auth-gated script URL would redirect to /login. The bundle has no imports.
-      options={{ type: 'classic' }}
+      // auth-gated script URL would redirect to /login. The bundle has no imports. The script
+      // lives under /serwist/ but controls the whole app; the route sends Service-Worker-Allowed: /.
+      options={{ type: 'classic', scope: '/' }}
     >
       <CacheStartUrl />
       {children}
