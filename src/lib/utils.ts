@@ -25,10 +25,14 @@ export function formatDuration(seconds: number | null): string {
 }
 
 export function formatRelativeTime(date: string): string {
-  const now = new Date();
   const target = new Date(date);
-  const diffInSeconds = Math.floor((now.getTime() - target.getTime()) / 1000);
+  const time = target.getTime();
+  if (Number.isNaN(time)) return '—';
 
+  // Clamp future timestamps (clock skew between browser and GitLab) to "just now".
+  const diffInSeconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+
+  if (diffInSeconds < 1) return 'just now';
   if (diffInSeconds < 60) return `${diffInSeconds}s ago`;
   if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)}m ago`;
   if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)}h ago`;
@@ -91,12 +95,15 @@ export function getStatusIcon(status: string): string {
   }
 }
 
-export function formatBytes(bytes: number): string {
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
+
+/** Human-readable size. Missing, negative or non-numeric input renders as an em dash. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes === 0) return '0 B';
 
   const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), BYTE_UNITS.length - 1);
 
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${BYTE_UNITS[i]}`;
 }

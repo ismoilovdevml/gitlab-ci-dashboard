@@ -1,96 +1,91 @@
-import { useEffect, useRef } from 'react';
-import { useDashboardStore } from '@/store/dashboard-store';
+import { useCallback, useEffect, useRef } from 'react';
 import axios from 'axios';
+import { useShallow } from 'zustand/react/shallow';
+import { useDashboardStore } from '@/store/dashboard-store';
 import { withCsrf } from '@/lib/api/csrf-client';
+import { logger } from '@/lib/logger';
+import { loadStoredPreferences } from './useConfigLoader';
 
+interface Preferences {
+  theme: 'dark' | 'light';
+  autoRefresh: boolean;
+  refreshInterval: number;
+  notifyPipelineFailures: boolean;
+  notifyPipelineSuccess: boolean;
+}
+
+const SAVE_DEBOUNCE_MS = 1000;
+
+const selectPreferences = (s: Preferences): Preferences => ({
+  theme: s.theme,
+  autoRefresh: s.autoRefresh,
+  refreshInterval: s.refreshInterval,
+  notifyPipelineFailures: s.notifyPipelineFailures,
+  notifyPipelineSuccess: s.notifyPipelineSuccess,
+});
+
+const serialize = (prefs: Preferences) => JSON.stringify(prefs);
+
+/**
+ * Keeps the user's preferences in sync with the database: loads them once on
+ * mount (shared with useConfigLoader), then saves every change after a short
+ * debounce. A change made while a save is running is queued and saved as soon
+ * as that save finishes; only the latest queued value is sent.
+ */
 export function useUserPreferences() {
-  const {
-    theme,
-    autoRefresh,
-    refreshInterval,
-    notifyPipelineFailures,
-    notifyPipelineSuccess,
-    setTheme,
-    setAutoRefresh,
-    setRefreshInterval,
-    setNotifyPipelineFailures,
-    setNotifyPipelineSuccess,
-  } = useDashboardStore();
+  const prefs = useDashboardStore(useShallow(selectPreferences));
 
-  const isLoadedFromDB = useRef(false);
+  const isLoaded = useRef(false);
+  const lastSaved = useRef<string | null>(null);
+  const pending = useRef<Preferences | null>(null);
   const isSaving = useRef(false);
 
-  // STEP 1: Load from database on mount (overrides localStorage)
+  // The database is the source of truth: load it before saving anything.
   useEffect(() => {
-    if (isLoadedFromDB.current) return;
-
-    const loadFromDatabase = async () => {
-      try {
-        console.log('[UserPreferences] Fetching from database...');
-        const response = await axios.get('/api/user/preferences', {
-          withCredentials: true,
-        });
-        const dbPrefs = response.data;
-
-        console.log('[UserPreferences] Database values:', dbPrefs);
-
-        // Override localStorage with database values (database is source of truth)
-        setTheme(dbPrefs.theme || 'dark');
-        setAutoRefresh(dbPrefs.autoRefresh ?? true);
-        setRefreshInterval(dbPrefs.refreshInterval || 10000);
-        setNotifyPipelineFailures(dbPrefs.notifyPipelineFailures ?? true);
-        setNotifyPipelineSuccess(dbPrefs.notifyPipelineSuccess ?? false);
-
-        isLoadedFromDB.current = true;
-        console.log('[UserPreferences] ✅ Loaded from database');
-      } catch (error) {
-        console.error('[UserPreferences] ❌ Failed to load from database:', error);
-        isLoadedFromDB.current = true; // Mark as loaded even on error to allow saves
-      }
+    let active = true;
+    void loadStoredPreferences().then(() => {
+      if (!active) return;
+      // What is in the store now matches the database (or the load failed and
+      // we keep the local values); either way there is nothing to write back.
+      lastSaved.current = serialize(selectPreferences(useDashboardStore.getState()));
+      isLoaded.current = true;
+    });
+    return () => {
+      active = false;
     };
+  }, []);
 
-    loadFromDatabase();
-  }, [setTheme, setAutoRefresh, setRefreshInterval, setNotifyPipelineFailures, setNotifyPipelineSuccess]);
+  const flush = useCallback(async () => {
+    if (isSaving.current) return; // the running loop picks up the queued value
+    isSaving.current = true;
+    try {
+      while (pending.current) {
+        const next = pending.current;
+        pending.current = null;
+        const key = serialize(next);
+        if (key === lastSaved.current) continue;
+        try {
+          await withCsrf((headers) =>
+            axios.put('/api/user/preferences', next, { withCredentials: true, headers })
+          );
+          lastSaved.current = key;
+        } catch (error) {
+          logger.error('Failed to save user preferences', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    } finally {
+      isSaving.current = false;
+    }
+  }, []);
 
-  // STEP 2: Save to database when values change
   useEffect(() => {
-    // Don't save until we've loaded from database first
-    if (!isLoadedFromDB.current || isSaving.current) return;
-
-    const saveToDatabase = async () => {
-      isSaving.current = true;
-      try {
-        console.log('[UserPreferences] Saving to database:', {
-          theme,
-          autoRefresh,
-          refreshInterval,
-          notifyPipelineFailures,
-          notifyPipelineSuccess,
-        });
-
-        await withCsrf((headers) =>
-          axios.put('/api/user/preferences', {
-            theme,
-            autoRefresh,
-            refreshInterval,
-            notifyPipelineFailures,
-            notifyPipelineSuccess,
-          }, {
-            withCredentials: true,
-            headers,
-          })
-        );
-
-        console.log('[UserPreferences] ✅ Saved to database');
-      } catch (error) {
-        console.error('[UserPreferences] ❌ Failed to save to database:', error);
-      } finally {
-        isSaving.current = false;
-      }
-    };
-
-    // Debounce: wait 1 second after last change before saving
-    const timeoutId = setTimeout(saveToDatabase, 1000);
+    if (!isLoaded.current) return;
+    const timeoutId = setTimeout(() => {
+      pending.current = prefs;
+      void flush();
+    }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timeoutId);
-  }, [theme, autoRefresh, refreshInterval, notifyPipelineFailures, notifyPipelineSuccess]);
+  }, [prefs, flush]);
 }

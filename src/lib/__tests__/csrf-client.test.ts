@@ -57,6 +57,45 @@ describe('csrf-client', () => {
     expect(await getCsrfToken()).toBe('token-2');
   });
 
+  it('does not cache a token whose fetch was in flight when the token was cleared', async () => {
+    let release: (res: Response) => void = () => {};
+    mockFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => {
+        release = resolve;
+      })
+    );
+    mockFetch.mockImplementation(async () => tokenResponse());
+
+    const stale = getCsrfToken();
+    clearCsrfToken(); // logout while the first request is still running
+
+    const fresh = getCsrfToken();
+    release(jsonResponse(200, { csrfToken: 'stale-token', expiresIn: 3600000 }));
+
+    expect(await stale).toBe('stale-token');
+    expect(await fresh).toBe('token-1');
+    // The stale response neither replaced the cache nor cleared the new in-flight slot.
+    expect(await getCsrfToken()).toBe('token-1');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('a stale fetch finishing after clearCsrfToken leaves the cache empty', async () => {
+    let release: (res: Response) => void = () => {};
+    mockFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => {
+        release = resolve;
+      })
+    );
+    mockFetch.mockImplementation(async () => tokenResponse());
+
+    const stale = getCsrfToken();
+    clearCsrfToken();
+    release(jsonResponse(200, { csrfToken: 'stale-token', expiresIn: 3600000 }));
+    await stale;
+
+    expect(await getCsrfToken()).toBe('token-1');
+  });
+
   it('throws when no token can be obtained (e.g. no session)', async () => {
     mockFetch.mockResolvedValue(jsonResponse(401, { error: 'Unauthorized' }));
 

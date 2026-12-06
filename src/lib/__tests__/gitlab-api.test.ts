@@ -6,10 +6,12 @@ import GitLabAPI, {
   GITLAB_PROXY_BASE_URL,
   countFromResponse,
   invalidateCache,
+  isAbortError,
   parsePagination,
   resetGitLabAPI,
 } from '@/lib/gitlab-api';
 import { areSegmentsSafe, matchProxyRoute, PROXY_ALLOWLIST } from '@/lib/gitlab/proxy-allowlist';
+import { mapWithConcurrency } from '@/lib/concurrency';
 
 jest.mock('@/lib/api/csrf-client', () => ({
   withCsrf: jest.fn(<T,>(request: (headers: Record<string, string>) => Promise<T>) =>
@@ -79,6 +81,7 @@ const METHOD_CALLS: Record<string, unknown[]> = {
   retryPipeline: [7, 11],
   cancelPipeline: [7, 11],
   getPipelineJobs: [7, 11],
+  getProjectJobs: [7, ['running', 'pending']],
   getJob: [7, 13],
   getJobTrace: [7, 13],
   retryJob: [7, 13],
@@ -103,7 +106,15 @@ const METHOD_CALLS: Record<string, unknown[]> = {
   getDeploymentFrequency: [],
 };
 
-const PRIVATE_HELPERS = new Set(['constructor', 'post', 'delete', 'countItems']);
+const PRIVATE_HELPERS = new Set([
+  'constructor',
+  'post',
+  'delete',
+  'countItems',
+  'mutate',
+  'getProjectRunners',
+  'withRunnerDetails',
+]);
 
 function publicMethodNames(): string[] {
   return Object.getOwnPropertyNames(GitLabAPI.prototype).filter((name) => !PRIVATE_HELPERS.has(name));
@@ -347,6 +358,32 @@ describe('GitLabAPI (browser client via the server proxy)', () => {
   });
 
   describe('getRunners', () => {
+    type Reply = { status: number; data?: unknown };
+    function withRoutes(route: (url: string) => Reply) {
+      const api = new GitLabAPI();
+      const urls: string[] = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        const url = config.url ?? '';
+        urls.push(url);
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        inFlight--;
+        const reply = route(url);
+        if (reply.status >= 400) {
+          throw Object.assign(new Error(`HTTP ${reply.status}`), { response: { status: reply.status, data: {} } });
+        }
+        return { data: reply.data, status: reply.status, statusText: 'OK', headers: {}, config };
+      };
+      return { api, urls, maxInFlight: () => maxInFlight };
+    }
+
+    const summary = (id: number) => ({ id, description: `r${id}`, status: 'online' });
+    const detail = (id: number) => ({ ...summary(id), version: '17.5.0', tag_list: ['docker'], contacted_at: NOW });
+
     it('serves repeat calls from the cache unless forced', async () => {
       const api = new GitLabAPI();
       const requests = attachRecorder(api);
@@ -358,6 +395,281 @@ describe('GitLabAPI (browser client via the server proxy)', () => {
 
       await api.getRunners(1, 100, { force: true });
       expect(listCalls()).toBe(2);
+    });
+
+    it('fetches runner details at most 6 at a time', async () => {
+      const runners = Array.from({ length: 20 }, (_, i) => summary(i + 1));
+      const { api, urls, maxInFlight } = withRoutes((url) =>
+        url === 'runners/all' ? { status: 200, data: runners } : { status: 200, data: detail(Number(url.split('/')[1])) }
+      );
+
+      const result = await api.getRunners(1, 100);
+
+      expect(urls.filter((u) => /^runners\/\d+$/.test(u))).toHaveLength(20);
+      expect(maxInFlight()).toBeLessThanOrEqual(6);
+      expect(result.map((r) => r.version)).toEqual(Array(20).fill('17.5.0'));
+    });
+
+    it('skips the detail request when the list entry already has the fields', async () => {
+      const { api, urls } = withRoutes(() => ({ status: 200, data: [detail(1), detail(2)] }));
+
+      await api.getRunners(1, 100);
+
+      expect(urls).toEqual(['runners/all']);
+    });
+
+    it('keeps the list entry when one detail request fails with a server error', async () => {
+      const { api } = withRoutes((url) =>
+        url === 'runners/all' ? { status: 200, data: [summary(1)] } : { status: 500 }
+      );
+
+      await expect(api.getRunners(1, 100)).resolves.toEqual([summary(1)]);
+    });
+
+    it.each([403, 404])('falls back to project runners when runners/all answers %i', async (status) => {
+      const { api, urls } = withRoutes((url) => {
+        if (url === 'runners/all') return { status };
+        if (url === 'projects') return { status: 200, data: [{ id: 7 }, { id: 8 }] };
+        if (url === 'projects/8/runners') return { status: 403 };
+        if (url.endsWith('/runners')) return { status: 200, data: [summary(3)] };
+        return { status: 200, data: detail(3) };
+      });
+
+      const result = await api.getRunners(1, 100);
+
+      expect(result).toEqual([detail(3)]);
+      expect(urls).toContain('projects/7/runners');
+    });
+
+    it.each([401, 429, 500, 502])('rethrows %i from runners/all instead of falling back', async (status) => {
+      const { api, urls } = withRoutes(() => ({ status }));
+
+      await expect(api.getRunners(1, 100)).rejects.toMatchObject({ response: { status } });
+      expect(urls).toEqual(['runners/all']);
+    });
+
+    it.each([401, 429])('stops on %i from a detail request', async (status) => {
+      const { api } = withRoutes((url) =>
+        url === 'runners/all' ? { status: 200, data: [summary(1), summary(2)] } : { status }
+      );
+
+      await expect(api.getRunners(1, 100)).rejects.toMatchObject({ response: { status } });
+    });
+
+    it('rethrows a rate limit from a project runners request in the fallback', async () => {
+      const { api } = withRoutes((url) => {
+        if (url === 'runners/all') return { status: 403 };
+        if (url === 'projects') return { status: 200, data: [{ id: 7 }] };
+        return { status: 429 };
+      });
+
+      await expect(api.getRunners(1, 100)).rejects.toMatchObject({ response: { status: 429 } });
+    });
+  });
+
+  describe('client cache', () => {
+    function withCounter() {
+      const api = new GitLabAPI();
+      const urls: string[] = [];
+      const signals: Array<AbortSignal | undefined> = [];
+      let release: () => void = () => undefined;
+      let gate: Promise<void> | null = null;
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        urls.push(`${(config.method ?? 'get').toUpperCase()} ${config.url}`);
+        signals.push(config.signal as AbortSignal | undefined);
+        if (gate && config.method === 'get') await gate;
+        if ((config.signal as AbortSignal | undefined)?.aborted) {
+          throw Object.assign(new Error('canceled'), { name: 'CanceledError' });
+        }
+        return { data: [ITEM], status: 200, statusText: 'OK', headers: {}, config };
+      };
+      return {
+        api,
+        urls,
+        signals,
+        hold() {
+          gate = new Promise<void>((resolve) => {
+            release = () => {
+              gate = null;
+              resolve();
+            };
+          });
+        },
+        release: () => release(),
+      };
+    }
+
+    it('shares one request between concurrent callers of the same key', async () => {
+      const { api, urls } = withCounter();
+
+      const [a, b] = await Promise.all([api.getProjects(1, 20), api.getProjects(1, 20)]);
+
+      expect(urls).toEqual(['GET projects']);
+      expect(a).toBe(b);
+    });
+
+    it('forgets a failed in-flight request so the next call retries', async () => {
+      const api = new GitLabAPI();
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      let calls = 0;
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        calls++;
+        if (calls === 1) throw new Error('boom');
+        return { data: [ITEM], status: 200, statusText: 'OK', headers: {}, config };
+      };
+
+      await expect(api.getProjects(1, 20)).rejects.toThrow('boom');
+      await expect(api.getProjects(1, 20)).resolves.toEqual([ITEM]);
+      expect(calls).toBe(2);
+    });
+
+    it('passes the abort signal to axios and refetches for a caller whose own signal is live', async () => {
+      const { api, urls, signals, hold, release } = withCounter();
+      const controller = new AbortController();
+      hold();
+
+      const first = api.getPipelines(7, 1, 20, { signal: controller.signal });
+      const second = api.getPipelines(7, 1, 20);
+      controller.abort();
+      release();
+
+      expect(isAbortError(await first.catch((error: unknown) => error))).toBe(true);
+      await expect(second).resolves.toEqual([ITEM]);
+      expect(signals[0]).toBe(controller.signal);
+      expect(urls).toHaveLength(2);
+    });
+
+    it('does not cache a response that was in flight while the cache was invalidated', async () => {
+      const { api, urls, hold, release } = withCounter();
+      hold();
+      const pending = api.getPipelines(7);
+      await api.retryJob(7, 13).catch(() => undefined);
+      release();
+      await pending;
+
+      await api.getPipelines(7);
+      expect(urls.filter((u) => u === 'GET projects/7/pipelines')).toHaveLength(2);
+    });
+
+    it.each([
+      ['retryJob', [7, 13]],
+      ['playJob', [7, 13]],
+      ['cancelJob', [7, 13]],
+      ['retryPipeline', [7, 11]],
+      ['cancelPipeline', [7, 11]],
+    ] as const)('%s drops the cached pipelines and jobs of the project', async (method, args) => {
+      const { api, urls } = withCounter();
+      await api.getPipelines(7);
+      await api.getPipelineJobs(7, 11);
+      await api.getPipelines(8);
+      urls.length = 0;
+
+      await (api[method] as (...a: number[]) => Promise<unknown>)(...args);
+      await api.getPipelines(7);
+      await api.getPipelineJobs(7, 11);
+      await api.getPipelines(8);
+
+      expect(urls.filter((u) => u.startsWith('GET'))).toEqual([
+        'GET projects/7/pipelines',
+        'GET projects/7/pipelines/11/jobs',
+      ]);
+    });
+
+    it('deleteArtifacts drops the artifact list', async () => {
+      const { api, urls } = withCounter();
+      await api.getAllArtifacts();
+      const before = urls.length;
+      await api.getAllArtifacts();
+      expect(urls).toHaveLength(before);
+
+      await api.deleteArtifacts(7, 13);
+      await api.getAllArtifacts();
+      expect(urls.filter((u) => u === 'GET projects/7/jobs')).toHaveLength(2);
+    });
+
+    it.each([
+      ['deleteContainerTag', [7, 5, 'v1']],
+      ['deleteContainerRepository', [7, 5]],
+    ] as const)('%s drops the tags of that repository and the repository list', async (method, args) => {
+      const { api, urls } = withCounter();
+      await api.getContainerTags(7, 5);
+      await api.getContainerTags(7, 55);
+      await api.getAllContainerRepositories();
+      urls.length = 0;
+
+      await (api[method] as (...a: unknown[]) => Promise<unknown>)(...args);
+      await api.getContainerTags(7, 5);
+      await api.getContainerTags(7, 55);
+      await api.getAllContainerRepositories();
+
+      expect(urls.filter((u) => u.startsWith('GET'))).toEqual([
+        'GET projects/7/registry/repositories/5/tags',
+        'GET projects/7/registry/repositories',
+      ]);
+    });
+
+    it.each(['starProject', 'unstarProject'] as const)('%s drops the cached project lists', async (method) => {
+      const { api, urls } = withCounter();
+      await api.getProjects(1, 20);
+      await api[method](7);
+      await api.getProjects(1, 20);
+
+      expect(urls.filter((u) => u === 'GET projects')).toHaveLength(2);
+    });
+
+    it('invalidates even when the mutation fails', async () => {
+      const api = new GitLabAPI();
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      const urls: string[] = [];
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        urls.push(`${config.method?.toUpperCase()} ${config.url}`);
+        if (config.method === 'post') throw new Error('timeout');
+        return { data: [ITEM], status: 200, statusText: 'OK', headers: {}, config };
+      };
+      await api.getPipelines(7);
+      await expect(api.cancelJob(7, 13)).rejects.toThrow('timeout');
+      await api.getPipelines(7);
+
+      expect(urls.filter((u) => u === 'GET projects/7/pipelines')).toHaveLength(2);
+    });
+  });
+
+  describe('mapWithConcurrency', () => {
+    it('keeps the input order and the limit', async () => {
+      let active = 0;
+      let peak = 0;
+      const result = await mapWithConcurrency([5, 1, 4, 2, 3, 0, 6, 7], 3, async (n) => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, n));
+        active--;
+        return n * 10;
+      });
+      expect(result).toEqual([50, 10, 40, 20, 30, 0, 60, 70]);
+      expect(peak).toBe(3);
+    });
+
+    it('stops starting items after a failure', async () => {
+      const started: number[] = [];
+      await expect(
+        mapWithConcurrency([1, 2, 3, 4, 5], 1, async (n) => {
+          started.push(n);
+          if (n === 2) throw new Error('bad');
+          return n;
+        })
+      ).rejects.toThrow('bad');
+      expect(started).toEqual([1, 2]);
+    });
+
+    it('rejects when the signal is aborted', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      await expect(mapWithConcurrency([1], 2, async (n) => n, controller.signal)).rejects.toBeDefined();
+    });
+
+    it('handles an empty list', async () => {
+      await expect(mapWithConcurrency([], 6, async (n) => n)).resolves.toEqual([]);
     });
   });
 
@@ -428,6 +740,74 @@ describe('GitLabAPI (browser client via the server proxy)', () => {
       mockConfig({ ok: false });
 
       await expect(getGitLabAPIAsync()).rejects.toThrow(GITLAB_NOT_CONFIGURED_MESSAGE);
+    });
+
+    it('checks the config once and shares the request between concurrent callers', async () => {
+      const fetchMock = mockConfig({ ok: true, body: { tokenConfigured: true } });
+
+      const [a, b] = await Promise.all([getGitLabAPIAsync(), getGitLabAPIAsync()]);
+      await getGitLabAPIAsync();
+
+      expect(a).toBe(b);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-checks a negative answer only after a few seconds', async () => {
+      jest.useFakeTimers();
+      try {
+        const fetchMock = mockConfig({ ok: true, body: { tokenConfigured: false } });
+        await expect(getGitLabAPIAsync()).rejects.toThrow(GITLAB_NOT_CONFIGURED_MESSAGE);
+        await expect(getGitLabAPIAsync()).rejects.toThrow(GITLAB_NOT_CONFIGURED_MESSAGE);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(5000);
+        mockConfig({ ok: true, body: { tokenConfigured: true } });
+        await expect(getGitLabAPIAsync()).resolves.toBeInstanceOf(GitLabAPI);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('asks again after resetGitLabAPI()', async () => {
+      const fetchMock = mockConfig({ ok: true, body: { tokenConfigured: true } });
+      await getGitLabAPIAsync();
+
+      resetGitLabAPI();
+      mockConfig({ ok: true, body: { tokenConfigured: false } });
+      await expect(getGitLabAPIAsync()).rejects.toThrow(GITLAB_NOT_CONFIGURED_MESSAGE);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a check that was in flight when resetGitLabAPI() ran', async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      global.fetch = jest.fn().mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+      ) as unknown as typeof fetch;
+      const stale = getGitLabAPIAsync();
+      resetGitLabAPI();
+      answer({ ok: true, json: () => Promise.resolve({ tokenConfigured: true }) });
+      await stale;
+
+      const fetchMock = mockConfig({ ok: true, body: { tokenConfigured: false } });
+      await expect(getGitLabAPIAsync()).rejects.toThrow(GITLAB_NOT_CONFIGURED_MESSAGE);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again after the proxy reports that GitLab is not configured', async () => {
+      const fetchMock = mockConfig({ ok: true, body: { tokenConfigured: true } });
+      const api = await getGitLabAPIAsync();
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      http.defaults.adapter = async () => {
+        throw Object.assign(new Error('Conflict'), {
+          response: { status: 409, data: { code: 'GITLAB_NOT_CONFIGURED' } },
+        });
+      };
+
+      await expect(api.getProject(7)).rejects.toThrow('Conflict');
+      await getGitLabAPIAsync();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
   });
 });

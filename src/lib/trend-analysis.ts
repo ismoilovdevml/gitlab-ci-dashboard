@@ -120,9 +120,11 @@ export async function getTrendAnalysis(
           },
         }),
       },
-      orderBy: { timestamp: 'asc' },
+      // The newest `limit` points, returned oldest-first for charting and trend maths.
+      orderBy: { timestamp: 'desc' },
       take: limit,
     });
+    data.reverse();
 
     const points: TrendPoint[] = data.map((d): TrendPoint => ({
       timestamp: d.timestamp,

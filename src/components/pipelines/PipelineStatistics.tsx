@@ -1,8 +1,6 @@
 'use client';
 
-import { BarChart3 } from 'lucide-react';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
-import { useTheme } from '@/hooks/useTheme';
 
 interface PipelineStatisticsProps {
   stats: {
@@ -13,94 +11,78 @@ interface PipelineStatisticsProps {
     pending: number;
     successRate: string | number;
   };
+  /** Appended to the title, e.g. " (this page)" when the stats cover one page only. */
+  titleSuffix?: string;
 }
 
-export default function PipelineStatistics({ stats }: PipelineStatisticsProps) {
-  const { theme, card, textPrimary, textSecondary } = useTheme();
+// Pajamas status colours as CSS variables, so the chart follows the theme.
+const SERIES = [
+  { key: 'success', name: 'Success', color: 'var(--gl-success)', dot: 'bg-gl-success' },
+  { key: 'failed', name: 'Failed', color: 'var(--gl-danger)', dot: 'bg-gl-danger' },
+  { key: 'running', name: 'Running', color: 'var(--gl-info)', dot: 'bg-gl-info' },
+  { key: 'pending', name: 'Pending', color: 'var(--gl-warning)', dot: 'bg-gl-warning' },
+] as const;
 
-  const chartData = [
-    { name: 'Success', value: stats.success, color: '#10b981' },
-    { name: 'Failed', value: stats.failed, color: '#ef4444' },
-    { name: 'Running', value: stats.running, color: '#3b82f6' },
-    { name: 'Pending', value: stats.pending, color: '#f59e0b' },
-  ].filter(d => d.value > 0);
+function rateTone(rate: number): string {
+  if (rate >= 80) return 'text-gl-success';
+  if (rate >= 50) return 'text-gl-warning';
+  return 'text-gl-danger';
+}
 
+export default function PipelineStatistics({ stats, titleSuffix = '' }: PipelineStatisticsProps) {
   if (stats.total === 0) return null;
 
+  const chartData = SERIES.map((s) => ({ name: s.name, value: stats[s.key], color: s.color })).filter((d) => d.value > 0);
+  const rate = parseFloat(String(stats.successRate));
+
   return (
-    <div className={`rounded-xl p-6 ${card} ${theme === 'light' ? 'shadow-xs' : ''}`}>
-      <h3 className={`text-lg font-semibold mb-4 flex items-center gap-2 ${textPrimary}`}>
-        <BarChart3 className="w-5 h-5 text-orange-500" />
-        Pipeline Status Distribution
-      </h3>
-      <div className="grid grid-cols-2 gap-6">
-        <ResponsiveContainer width="100%" height={250}>
+    <section className="rounded-lg border border-gl-border bg-gl-card p-4">
+      <h3 className="mb-3 text-sm font-semibold text-gl-text">Pipeline Status Distribution{titleSuffix}</h3>
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+        <ResponsiveContainer width="100%" height={220}>
           <PieChart>
             <Pie
               data={chartData}
               cx="50%"
               cy="50%"
-              labelLine={false}
-              label={(entry) => `${entry.name}: ${entry.value}`}
+              innerRadius={55}
               outerRadius={80}
-              fill="#8884d8"
+              paddingAngle={1}
+              stroke="var(--gl-card)"
               dataKey="value"
             >
-              {chartData.map((entry, index) => (
-                <Cell key={`cell-${index}`} fill={entry.color} />
+              {chartData.map((entry) => (
+                <Cell key={entry.name} fill={entry.color} />
               ))}
             </Pie>
             <Tooltip
               contentStyle={{
-                backgroundColor: theme === 'light' ? '#ffffff' : '#1f2937',
-                border: `1px solid ${theme === 'light' ? '#e5e7eb' : '#374151'}`,
+                backgroundColor: 'var(--gl-raised)',
+                border: '1px solid var(--gl-border)',
                 borderRadius: '8px',
+                color: 'var(--gl-text)',
+                fontSize: 12,
               }}
+              itemStyle={{ color: 'var(--gl-text)' }}
             />
           </PieChart>
         </ResponsiveContainer>
-        <div className="flex flex-col justify-center space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-green-500"></div>
-              <span className={`text-sm ${textSecondary}`}>Success</span>
+        <dl className="flex flex-col justify-center divide-y divide-gl-border text-sm">
+          {SERIES.map((s) => (
+            <div key={s.key} className="flex items-center justify-between py-2">
+              <dt className="flex items-center gap-2 text-gl-text-subtle">
+                <span className={`h-2.5 w-2.5 rounded-full ${s.dot}`} aria-hidden="true" />
+                {s.name}
+              </dt>
+              <dd className="tabular font-semibold text-gl-text">{stats[s.key]}</dd>
             </div>
-            <span className={`text-sm font-semibold ${textPrimary}`}>{stats.success}</span>
+          ))}
+          <div className="flex items-center justify-between py-2">
+            <dt className="font-medium text-gl-text-subtle">Success Rate</dt>
+            <dd className={`tabular text-base font-semibold ${rateTone(rate)}`}>{stats.successRate}%</dd>
           </div>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-red-500"></div>
-              <span className={`text-sm ${textSecondary}`}>Failed</span>
-            </div>
-            <span className={`text-sm font-semibold ${textPrimary}`}>{stats.failed}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-blue-500"></div>
-              <span className={`text-sm ${textSecondary}`}>Running</span>
-            </div>
-            <span className={`text-sm font-semibold ${textPrimary}`}>{stats.running}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-orange-500"></div>
-              <span className={`text-sm ${textSecondary}`}>Pending</span>
-            </div>
-            <span className={`text-sm font-semibold ${textPrimary}`}>{stats.pending}</span>
-          </div>
-          <div className={`pt-3 border-t ${theme === 'light' ? 'border-gray-200' : 'border-zinc-800'}`}>
-            <div className="flex items-center justify-between">
-              <span className={`text-sm font-medium ${textSecondary}`}>Success Rate</span>
-              <span className={`text-lg font-bold ${
-                parseFloat(stats.successRate as string) >= 80 ? 'text-green-500' :
-                parseFloat(stats.successRate as string) >= 50 ? 'text-orange-500' : 'text-red-500'
-              }`}>
-                {stats.successRate}%
-              </span>
-            </div>
-          </div>
-        </div>
+        </dl>
       </div>
-    </div>
+    </section>
   );
 }

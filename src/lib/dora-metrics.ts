@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type prisma from './db/prisma';
 import { GitLabCredentialsError, gitLabAuthHeaders, type GitLabCredentials } from './gitlab/credentials';
 import { logger } from './logger';
+import { singleflight } from './singleflight';
 import { calculateChangePercent, calculateTrend } from './trend-analysis';
 
 /**
@@ -297,7 +298,9 @@ export async function trackDeployment(
       status,
     });
   } catch (error) {
+    // Propagate so the caller does not report a deployment as tracked when it was not stored.
     logger.error('Failed to track deployment', { projectId, pipelineId, error });
+    throw error;
   }
 }
 
@@ -1080,7 +1083,7 @@ function errorMessage(error: unknown): string {
 
 /**
  * DORA report from GitLab, cached in Redis for a short time. A Redis failure degrades to an
- * uncached computation; GitLab failures propagate.
+ * uncached computation; GitLab failures propagate. Concurrent cache misses are coalesced.
  */
 export async function getGitLabDoraReport(request: GitLabDoraRequest): Promise<DoraReport> {
   const key = doraCacheKey({ ...request, baseUrl: request.credentials.baseUrl });
@@ -1094,14 +1097,18 @@ export async function getGitLabDoraReport(request: GitLabDoraRequest): Promise<D
     logger.warn('DORA cache read failed', { error: errorMessage(error) });
   }
 
-  const report = await computeGitLabDoraReport(request);
+  // Concurrent misses for the same key (dashboard widgets loading in parallel, several tabs)
+  // share one computation instead of each fanning out to GitLab.
+  return singleflight(key, async () => {
+    const report = await computeGitLabDoraReport(request);
 
-  try {
-    await redis.setex(key, DORA_CACHE_TTL_SECONDS, JSON.stringify(report));
-  } catch (error) {
-    logger.warn('DORA cache write failed', { error: errorMessage(error) });
-  }
-  return report;
+    try {
+      await redis.setex(key, DORA_CACHE_TTL_SECONDS, JSON.stringify(report));
+    } catch (error) {
+      logger.warn('DORA cache write failed', { error: errorMessage(error) });
+    }
+    return report;
+  });
 }
 
 export interface DoraErrorDescription {

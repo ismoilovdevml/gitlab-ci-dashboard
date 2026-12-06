@@ -66,6 +66,10 @@ model AlertChannel {
 
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  // organizationId is nullable and PostgreSQL treats NULLs as distinct, so this unique index
+  // alone would allow duplicate rows without an organization. Migration
+  // 20261206000000_query_indexes_and_null_safe_uniques recreates it NULLS NOT DISTINCT
+  // (PostgreSQL 15+; a partial unique index on older servers). Prisma cannot express either.
   @@unique([organizationId, type])
   @@map("alert_channels")
 }
@@ -86,7 +90,8 @@ model AlertHistory {
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("alert_history")
-  @@index([organizationId])
+  // History list, export and analytics: org-scoped, filtered and ordered by createdAt.
+  @@index([organizationId, createdAt])
   @@index([projectName])
   @@index([pipelineId])
   @@index([createdAt])
@@ -140,7 +145,8 @@ model Session {
 
   @@map("sessions")
   @@index([userId])
-  @@index([token])
+  // token is @unique (already indexed); expiresAt serves the expired-session cleanup.
+  @@index([expiresAt])
 }
 
 // GitLab Configuration (Global settings - kept for backward compatibility)
@@ -175,6 +181,10 @@ model PipelineStatus {
 
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
+  // organizationId is nullable and PostgreSQL treats NULLs as distinct, so this unique index
+  // alone would allow duplicate rows without an organization. Migration
+  // 20261206000000_query_indexes_and_null_safe_uniques recreates it NULLS NOT DISTINCT
+  // (PostgreSQL 15+; a partial unique index on older servers). Prisma cannot express either.
   @@unique([organizationId, projectId, pipelineId])
   @@map("pipeline_status")
   @@index([organizationId])
@@ -206,7 +216,8 @@ model Deployment {
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("deployments")
-  @@index([organizationId])
+  // DORA calculation (project + startedAt range) and the deployments list (newest first).
+  @@index([organizationId, projectId, startedAt])
   @@index([projectId])
   @@index([environment])
   @@index([status])
@@ -234,7 +245,9 @@ model Incident {
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("incidents")
-  @@index([organizationId])
+  // MTTR (project + detectedAt range) and the incidents list, with or without a project.
+  @@index([organizationId, projectId, detectedAt])
+  @@index([organizationId, detectedAt])
   @@index([projectId])
   @@index([status])
   @@index([detectedAt])
@@ -271,6 +284,10 @@ model DoraMetric {
   organization      Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("dora_metrics")
+  // organizationId is nullable and PostgreSQL treats NULLs as distinct, so this unique index
+  // alone would allow duplicate rows without an organization. Migration
+  // 20261206000000_query_indexes_and_null_safe_uniques recreates it NULLS NOT DISTINCT
+  // (PostgreSQL 15+; a partial unique index on older servers). Prisma cannot express either.
   @@unique([organizationId, projectId, period, periodStart])
   @@index([organizationId])
   @@index([projectId])
@@ -296,7 +313,8 @@ model Dashboard {
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("dashboards")
-  @@index([organizationId])
+  // Dashboard list and "unset other defaults": org + user.
+  @@index([organizationId, userId])
   @@index([userId])
 }
 
@@ -313,7 +331,8 @@ model TrendData {
   organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("trend_data")
-  @@index([organizationId])
+  // Recorded trends: org + metric (+ project), newest points by timestamp.
+  @@index([organizationId, metric, projectId, timestamp])
   @@index([metric, projectId])
   @@index([timestamp])
 }

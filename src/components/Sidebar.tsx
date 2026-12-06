@@ -1,15 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import Image from 'next/image';
-import { Activity, Boxes, GitBranch, Settings, PlayCircle, Package, FileArchive, Bell, LogOut, User, Download, Sparkles, TrendingUp, Menu, X } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { useTheme } from '@/hooks/useTheme';
-import { useDashboardStore } from '@/store/dashboard-store';
-import { getGitLabAPIAsync } from '@/lib/gitlab-api';
+import { LogOut, User, Download, Menu, X } from 'lucide-react';
 import axios from 'axios';
-import { withCsrf, clearCsrfToken } from '@/lib/api/csrf-client';
+import { cn } from '@/lib/utils';
+import { getGitLabAPIAsync } from '@/lib/gitlab-api';
+import { useLogout } from '@/hooks/useLogout';
+import { NAV_ITEMS } from '@/components/layout/nav-items';
+import { TanukiLogo } from '@/components/ui/TanukiLogo';
 import UpdateModal from './UpdateModal';
 
 interface SidebarProps {
@@ -23,9 +21,7 @@ const MOBILE_QUERY = '(max-width: 1023.98px)';
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
-  const router = useRouter();
-  const { theme, sidebar, sidebarItem, textPrimary, textMuted } = useTheme();
-  const {  } = useDashboardStore();
+  const handleLogout = useLogout();
   const [isConnected, setIsConnected] = useState<boolean | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const [username, setUsername] = useState<string>('');
@@ -164,39 +160,12 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
     return () => clearInterval(interval);
   }, []);
 
-  const handleLogout = async () => {
-    try {
-      await withCsrf((headers) => axios.post('/api/auth/logout', null, { headers }));
-      clearCsrfToken();
-      router.push('/login');
-    } catch (error) {
-      console.error('Logout failed:', error);
-    }
-  };
-
-  const menuItems = [
-    { id: 'overview', icon: Activity, label: 'Overview' },
-    { id: 'pipelines', icon: GitBranch, label: 'Pipelines' },
-    { id: 'projects', icon: Boxes, label: 'Projects' },
-    { id: 'runners', icon: PlayCircle, label: 'Runners' },
-    { id: 'analytics', icon: TrendingUp, label: 'Analytics' },
-    { id: 'artifacts', icon: FileArchive, label: 'Artifacts' },
-    { id: 'registry', icon: Package, label: 'Registry' },
-    { id: 'alerting', icon: Bell, label: 'Alerting' },
-    { id: 'settings', icon: Settings, label: 'Settings' },
-  ];
-
-  const activeLabel = menuItems.find((item) => item.id === activeTab)?.label;
-  const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500';
+  const iconButton =
+    'w-8 h-8 shrink-0 flex items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text transition-colors';
 
   return (
     <>
-      <header
-        className={cn(
-          'lg:hidden fixed inset-x-0 top-0 z-30 h-14 flex items-center gap-2 px-2 backdrop-blur-sm transition-colors',
-          theme === 'light' ? 'bg-white/95 border-b border-gray-200' : 'bg-zinc-950/95 border-b border-zinc-800'
-        )}
-      >
+      <header className="lg:hidden fixed inset-x-0 top-0 z-30 h-14 flex items-center gap-2 px-2 bg-gl-subtle border-b border-gl-border">
         <button
           ref={menuButtonRef}
           type="button"
@@ -204,19 +173,12 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
           aria-label="Open navigation"
           aria-expanded={drawerOpen}
           aria-controls={DRAWER_ID}
-          className={cn(
-            'w-10 h-10 shrink-0 flex items-center justify-center rounded-lg transition-colors',
-            focusRing,
-            theme === 'light' ? 'text-gray-700 hover:bg-gray-100' : 'text-zinc-300 hover:bg-zinc-800'
-          )}
+          className={cn(iconButton, 'w-10 h-10')}
         >
           <Menu className="w-5 h-5" />
         </button>
-        <Image src="/gitlab-logo-500-rgb.svg" alt="" width={28} height={28} className="shrink-0" />
-        <p className={`min-w-0 truncate text-base font-semibold ${textPrimary}`}>
-          GitLab CI/CD
-          {activeLabel && <span className={`font-normal ${textMuted}`}> / {activeLabel}</span>}
-        </p>
+        <TanukiLogo size={24} />
+        <p className="min-w-0 truncate text-sm font-semibold text-gl-text">CI/CD Dashboard</p>
       </header>
 
       {drawerOpen && (
@@ -224,7 +186,7 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
           aria-hidden="true"
           data-testid="sidebar-overlay"
           onClick={() => closeDrawer()}
-          className="lg:hidden fixed inset-0 z-40 bg-black/60"
+          className="lg:hidden fixed inset-0 z-40 bg-black/50"
         />
       )}
 
@@ -235,173 +197,110 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
         role={drawerOpen ? 'dialog' : undefined}
         aria-modal={drawerOpen || undefined}
         className={cn(
-          `w-64 h-screen flex flex-col transition-colors ${sidebar}`,
+          'w-64 shrink-0 h-screen flex flex-col bg-gl-subtle border-r border-gl-border',
           'max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 max-lg:h-auto max-lg:w-72 max-lg:max-w-[85vw]',
           'max-lg:transition-[translate,visibility] max-lg:duration-200 max-lg:ease-out motion-reduce:transition-none',
-          drawerOpen ? 'max-lg:translate-x-0 max-lg:shadow-2xl' : 'max-lg:-translate-x-full max-lg:invisible'
+          drawerOpen ? 'max-lg:translate-x-0 max-lg:shadow-lg' : 'max-lg:-translate-x-full max-lg:invisible'
         )}
       >
-      <div className={`p-6 max-lg:p-4 ${theme === 'light' ? 'border-b border-gray-200' : 'border-b border-zinc-800'}`}>
-        <div className="flex items-center gap-3">
-          <div className="w-14 h-14 rounded-xl flex items-center justify-center">
-            <Image
-              src="/gitlab-logo-500-rgb.svg"
-              alt="GitLab"
-              width={56}
-              height={56}
-              priority
-            />
-          </div>
-          <div className="flex-1">
-            <h1 className={`text-xl font-bold ${textPrimary}`}>GitLab CI/CD</h1>
-            {versionInfo && (
-              <div className="flex items-center gap-1.5 mt-0.5">
-                <div className="w-2 h-2 rounded-full bg-green-500"></div>
-                <span className={`text-xs ${textMuted}`}>v{versionInfo.currentVersion}</span>
-              </div>
-            )}
-          </div>
+        <div className="h-12 shrink-0 flex items-center gap-2 px-3 border-b border-gl-border">
+          <TanukiLogo size={28} title="GitLab" />
+          <span className="flex-1 min-w-0 truncate text-sm font-semibold text-gl-text">CI/CD Dashboard</span>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={() => closeDrawer()}
             aria-label="Close navigation"
-            className={cn(
-              'lg:hidden w-10 h-10 shrink-0 flex items-center justify-center rounded-lg transition-colors',
-              focusRing,
-              theme === 'light' ? 'text-gray-600 hover:bg-gray-100' : 'text-zinc-400 hover:bg-zinc-800'
-            )}
+            className={cn(iconButton, 'lg:hidden')}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
 
-      <nav className="flex-1 min-h-0 overflow-y-auto p-4">
-        <ul className="space-y-2">
-          {menuItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <li key={item.id}>
-                <button
-                  onClick={() => handleSelect(item.id)}
-                  aria-current={activeTab === item.id ? 'page' : undefined}
-                  className={cn(
-                    'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all',
-                    activeTab === item.id
-                      ? theme === 'light'
-                        ? 'bg-orange-50 text-orange-600 shadow-xs'
-                        : 'bg-orange-500/10 text-orange-500 border border-orange-500/20'
-                      : sidebarItem
-                  )}
-                  title={item.label}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="font-medium">{item.label}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+        <nav className="flex-1 min-h-0 overflow-y-auto p-2">
+          <ul className="space-y-0.5">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelect(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    title={item.label}
+                    className={cn(
+                      'relative w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm text-left transition-colors',
+                      active
+                        ? "bg-gl-selected font-semibold text-gl-text before:absolute before:left-0 before:inset-y-1.5 before:w-[3px] before:rounded-full before:bg-gl-blue before:content-['']"
+                        : 'text-gl-text hover:bg-gl-hover'
+                    )}
+                  >
+                    <Icon className={cn('w-4 h-4 shrink-0', active ? 'text-gl-text' : 'text-gl-text-subtle')} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
 
-      <div className={`p-4 space-y-3 ${theme === 'light' ? 'border-t border-gray-200' : 'border-t border-zinc-800'}`}>
-        {/* Version Info */}
-        {versionInfo && (
-          <button
-            onClick={() => {
-              if (!versionInfo.updateAvailable) return;
-              if (drawerOpen) closeDrawer(false);
-              setShowUpdateModal(true);
-            }}
-            disabled={!versionInfo.updateAvailable}
-            className={`w-full flex items-center gap-3 p-3 rounded-lg transition-all ${
-              versionInfo.updateAvailable
-                ? theme === 'light'
-                  ? 'bg-blue-50 hover:bg-blue-100 border border-blue-200 cursor-pointer'
-                  : 'bg-blue-950/30 hover:bg-blue-950/50 border border-blue-800/30 cursor-pointer'
-                : theme === 'light'
-                  ? 'bg-gray-50 border border-gray-200 cursor-default'
-                  : 'bg-zinc-800/50 border border-zinc-800 cursor-default'
-            }`}
-          >
-            <div className={`p-2 rounded-lg ${
-              versionInfo.updateAvailable
-                ? theme === 'light' ? 'bg-blue-500' : 'bg-blue-600'
-                : theme === 'light' ? 'bg-gray-400' : 'bg-zinc-700'
-            }`}>
-              <Sparkles className="w-4 h-4 text-white" />
-            </div>
-            <div className="flex-1 text-left">
-              <p className={`text-xs font-semibold ${
-                versionInfo.updateAvailable
-                  ? theme === 'light' ? 'text-blue-700' : 'text-blue-300'
-                  : textPrimary
-              }`}>
-                {versionInfo.updateAvailable ? `v${versionInfo.latestVersion} ready` : `v${versionInfo.currentVersion}`}
-              </p>
-            </div>
-            {versionInfo.updateAvailable && (
-              <Download className={`w-4 h-4 ${
-                theme === 'light' ? 'text-blue-600' : 'text-blue-400'
-              }`} />
-            )}
-          </button>
-        )}
-
-        {/* User Info */}
-        {username && (
-          <div className={`flex items-center justify-between p-3 rounded-lg ${
-            theme === 'light' ? 'bg-gray-50' : 'bg-zinc-800/50'
-          }`}>
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                theme === 'light' ? 'bg-orange-100 text-orange-600' : 'bg-orange-500/10 text-orange-500'
-              }`}>
-                <User className="w-4 h-4" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className={`text-sm font-medium truncate ${textPrimary}`}>{username}</p>
-                <p className={`text-xs ${textMuted}`}>{userRole}</p>
-              </div>
-            </div>
+        <div className="p-2 space-y-1 border-t border-gl-border">
+          {versionInfo?.updateAvailable && (
             <button
-              onClick={handleLogout}
-              className={`p-2 max-lg:p-3 rounded-lg transition-all ${
-                theme === 'light' ? 'hover:bg-red-50 text-red-600' : 'hover:bg-red-950 text-red-400'
-              }`}
-              title="Logout"
-              aria-label="Logout"
+              type="button"
+              onClick={() => {
+                if (drawerOpen) closeDrawer(false);
+                setShowUpdateModal(true);
+              }}
+              className="w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm text-gl-link bg-gl-blue-subtle hover:bg-gl-hover transition-colors"
             >
-              <LogOut className="w-4 h-4" />
+              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1 text-left font-semibold">v{versionInfo.latestVersion} available</span>
             </button>
-          </div>
-        )}
+          )}
 
-        {/* Connection Status */}
-        <div className="flex items-center justify-between">
-          <div className={`flex items-center gap-2 text-xs ${
-            isConnected === null ? textMuted :
-            isConnected ? 'text-green-500' : 'text-red-500'
-          }`}>
-            <div className={cn(
-              'w-2 h-2 rounded-full',
-              isChecking && 'animate-pulse',
-              isConnected === null ? 'bg-gray-400' :
-              isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'
-            )}></div>
-            <span className="font-medium">
-              {isConnected === null ? 'Checking...' :
-               isConnected ? 'Connected to GitLab' : 'Disconnected'}
-            </span>
+          {username && (
+            <div className="flex items-center gap-2 px-3 py-2">
+              <span className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-gl-hover text-gl-text-subtle">
+                <User className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-gl-text truncate">{username}</p>
+                {userRole && <p className="text-xs text-gl-text-muted">{userRole}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Logout"
+                aria-label="Logout"
+                className={cn(iconButton, 'max-lg:w-10 max-lg:h-10 hover:text-gl-danger')}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          <div className="px-3 py-1.5" role="status">
+            <div className="flex items-center gap-2 text-xs text-gl-text-subtle">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'w-2 h-2 shrink-0 rounded-full',
+                  isChecking && 'animate-pulse',
+                  isConnected === null ? 'bg-gl-neutral' : isConnected ? 'bg-gl-success' : 'bg-gl-danger'
+                )}
+              />
+              <span className="flex-1">
+                {isConnected === null ? 'Checking...' : isConnected ? 'Connected to GitLab' : 'Disconnected'}
+              </span>
+              {versionInfo && <span className="tabular text-gl-text-muted">v{versionInfo.currentVersion}</span>}
+            </div>
+            {isConnected === false && (
+              <p className="mt-1 text-xs text-gl-danger">Check your GitLab URL and token</p>
+            )}
           </div>
         </div>
-        {isConnected === false && (
-          <p className={`text-[10px] mt-1 ${theme === 'light' ? 'text-red-600' : 'text-red-400'}`}>
-            Check your GitLab URL and token
-          </p>
-        )}
-      </div>
       </aside>
 
       {/* Rendered outside the drawer: a transformed ancestor would clip a fixed-position modal. */}

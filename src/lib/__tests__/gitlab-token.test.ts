@@ -81,4 +81,42 @@ describe('gitlab token encryption', () => {
     const { mod } = await load({});
     expect(() => mod.decryptToken(encrypted)).toThrow(/TOKEN_ENCRYPTION_KEY required/);
   });
+  it('derives the key with scrypt once per secret, not on every call', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const crypto = require('crypto') as typeof import('crypto');
+    const spy = jest.spyOn(crypto, 'scryptSync');
+    try {
+      const { mod } = await load({ TOKEN_ENCRYPTION_KEY: 'memo-key' });
+      const stored = mod.encryptToken('a');
+      mod.encryptToken('b');
+      expect(mod.decryptToken(stored)).toBe('a');
+      mod.decryptToken(stored);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // A different secret (e.g. after a key change) derives a new key.
+      process.env.TOKEN_ENCRYPTION_KEY = 'other-key';
+      const other = mod.encryptToken('c');
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(mod.decryptToken(other)).toBe('c');
+      expect(() => mod.decryptToken(stored)).toThrow();
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('memoizes the legacy LICENSE_ENCRYPTION_KEY fallback too', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const crypto = require('crypto') as typeof import('crypto');
+    const spy = jest.spyOn(crypto, 'scryptSync');
+    try {
+      const { mod, warn } = await load({ LICENSE_ENCRYPTION_KEY: 'legacy-memo' });
+      const stored = mod.encryptToken('x');
+      expect(mod.decryptToken(stored)).toBe('x');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

@@ -1,41 +1,62 @@
 import { useEffect } from 'react';
-import { useDashboardStore } from '@/store/dashboard-store';
 import axios from 'axios';
+import { useDashboardStore } from '@/store/dashboard-store';
 import { logger } from '@/lib/logger';
 
+interface StoredPreferences {
+  theme?: unknown;
+  autoRefresh?: unknown;
+  refreshInterval?: unknown;
+  notifyPipelineFailures?: unknown;
+  notifyPipelineSuccess?: unknown;
+}
+
+/** Copies the user's saved preferences into the store, ignoring missing or malformed fields. */
+function applyStoredPreferences(prefs: StoredPreferences): void {
+  const store = useDashboardStore.getState();
+  if (typeof prefs.autoRefresh === 'boolean') store.setAutoRefresh(prefs.autoRefresh);
+  if (typeof prefs.refreshInterval === 'number') store.setRefreshInterval(prefs.refreshInterval);
+  if (typeof prefs.notifyPipelineFailures === 'boolean') store.setNotifyPipelineFailures(prefs.notifyPipelineFailures);
+  if (typeof prefs.notifyPipelineSuccess === 'boolean') store.setNotifyPipelineSuccess(prefs.notifyPipelineSuccess);
+  if (prefs.theme === 'dark' || prefs.theme === 'light') store.setTheme(prefs.theme);
+}
+
+let inflight: Promise<boolean> | null = null;
+
 /**
- * Global config loader hook
- * Loads configuration from database on mount and updates Zustand store
- * Note: GitLab URL and Token are now stored in database, not in Zustand
+ * Loads the signed-in user's saved preferences (GET /api/config) into the
+ * store. Callers that ask while a load is running share that one request, so
+ * the dashboard fetches preferences once per mount. The promise resolves to
+ * true when the preferences were applied, false when the request failed.
  */
-export function useConfigLoader() {
-  const {
-    setAutoRefresh,
-    setRefreshInterval,
-    setNotifyPipelineFailures,
-    setNotifyPipelineSuccess,
-    setTheme,
-  } = useDashboardStore();
-
-  useEffect(() => {
-    const loadConfig = async () => {
-      try {
-        const response = await axios.get('/api/config');
-        const config = response.data;
-
-        // Update Zustand store with database config (excluding url/token which are in DB)
-        if (typeof config.autoRefresh === 'boolean') setAutoRefresh(config.autoRefresh);
-        if (typeof config.refreshInterval === 'number') setRefreshInterval(config.refreshInterval);
-        if (typeof config.notifyPipelineFailures === 'boolean') setNotifyPipelineFailures(config.notifyPipelineFailures);
-        if (typeof config.notifyPipelineSuccess === 'boolean') setNotifyPipelineSuccess(config.notifyPipelineSuccess);
-        if (config.theme) setTheme(config.theme);
-      } catch (error) {
+export function loadStoredPreferences(): Promise<boolean> {
+  if (!inflight) {
+    const request = axios
+      .get('/api/config')
+      .then((response) => {
+        applyStoredPreferences(response.data ?? {});
+        return true;
+      })
+      .catch((error: unknown) => {
         logger.error('Failed to load config from database', {
           error: error instanceof Error ? error.message : String(error),
         });
-      }
-    };
+        return false;
+      })
+      .finally(() => {
+        if (inflight === request) inflight = null;
+      });
+    inflight = request;
+  }
+  return inflight;
+}
 
-    loadConfig();
-  }, [setAutoRefresh, setRefreshInterval, setNotifyPipelineFailures, setNotifyPipelineSuccess, setTheme]);
+/**
+ * Loads the user's saved preferences into the store on mount.
+ * GitLab URL and token live in the database only, never in the store.
+ */
+export function useConfigLoader() {
+  useEffect(() => {
+    void loadStoredPreferences();
+  }, []);
 }
