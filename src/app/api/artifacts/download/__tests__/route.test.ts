@@ -2,18 +2,12 @@
  * @jest-environment node
  */
 import { NextRequest } from 'next/server';
-import axios from 'axios';
+import { lookup } from 'node:dns/promises';
 import { GET } from '../route';
 import { getCurrentUser } from '@/lib/auth';
 import { encryptToken } from '@/lib/gitlab/token';
 
-jest.mock('axios', () => {
-  const actual = jest.requireActual('axios');
-  return {
-    __esModule: true,
-    default: { get: jest.fn(), isAxiosError: actual.isAxiosError },
-  };
-});
+jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
 
 jest.mock('@/lib/auth', () => ({
   getCurrentUser: jest.fn(),
@@ -25,8 +19,10 @@ jest.mock('@/lib/logger', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 
-const mockGet = axios.get as jest.Mock;
+const mockGet = jest.fn();
 const mockUser = getCurrentUser as jest.Mock;
+const mockLookup = lookup as unknown as jest.Mock;
+const originalFetch = global.fetch;
 
 const GITLAB = 'https://gitlab.example.com';
 const ARTIFACT_URL = `${GITLAB}/api/v4/projects/1/jobs/2/artifacts`;
@@ -39,12 +35,20 @@ function user(overrides: Record<string, unknown> = {}) {
   return { id: 'u1', gitlabUrl: GITLAB, gitlabToken: 'plain-token', ...overrides };
 }
 
-function ok(body = 'zipdata') {
-  return { status: 200, headers: {}, data: Buffer.from(body) };
+function ok(body = 'zipdata', headers: Record<string, string> = {}) {
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'application/zip', 'content-length': String(Buffer.byteLength(body)), ...headers },
+  });
 }
 
 function redirect(location: string) {
-  return { status: 302, headers: { location }, data: Buffer.alloc(0) };
+  return new Response(null, { status: 302, headers: { location } });
+}
+
+/** Headers sent on call `i`, as a plain object. */
+function sentHeaders(i: number): Record<string, string> {
+  return (mockGet.mock.calls[i][1] as RequestInit).headers as Record<string, string>;
 }
 
 describe('GET /api/artifacts/download', () => {
@@ -52,8 +56,16 @@ describe('GET /api/artifacts/download', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGet.mockReset();
     delete process.env.TOKEN_ENCRYPTION_KEY;
+    delete process.env.ALLOW_PRIVATE_ARTIFACT_REDIRECTS;
     mockUser.mockResolvedValue(user());
+    mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    global.fetch = mockGet as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
   });
 
   afterAll(() => {
@@ -96,7 +108,7 @@ describe('GET /api/artifacts/download', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
     const [url, config] = mockGet.mock.calls[0];
     expect(url).toBe(ARTIFACT_URL);
-    expect(config.maxRedirects).toBe(0);
+    expect(config.redirect).toBe('manual');
     expect(config.headers).toEqual({ 'PRIVATE-TOKEN': 'plain-token' });
   });
 
@@ -116,7 +128,7 @@ describe('GET /api/artifacts/download', () => {
 
     const res = await GET(req());
     expect(res.status).toBe(200);
-    expect(mockGet.mock.calls[0][1].headers).toEqual({ 'PRIVATE-TOKEN': 'secret-glpat' });
+    expect(sentHeaders(0)).toEqual({ 'PRIVATE-TOKEN': 'secret-glpat' });
   });
 
   it('returns 500 when an encrypted token cannot be decrypted', async () => {
@@ -151,7 +163,7 @@ describe('GET /api/artifacts/download', () => {
     expect(res.status).toBe(200);
     expect(mockGet).toHaveBeenCalledTimes(2);
     expect(mockGet.mock.calls[1][0]).toBe(`${ARTIFACT_URL}/final`);
-    expect(mockGet.mock.calls[1][1].headers).toEqual({ 'PRIVATE-TOKEN': 'plain-token' });
+    expect(sentHeaders(1)).toEqual({ 'PRIVATE-TOKEN': 'plain-token' });
   });
 
   it('does not forward the token on a cross-host redirect (object storage)', async () => {
@@ -161,8 +173,8 @@ describe('GET /api/artifacts/download', () => {
     const res = await GET(req());
     expect(res.status).toBe(200);
     expect(mockGet.mock.calls[1][0]).toBe(storage);
-    expect(mockGet.mock.calls[1][1].headers).toEqual({});
-    expect(mockGet.mock.calls[1][1].maxRedirects).toBe(0);
+    expect(sentHeaders(1)).toEqual({});
+    expect(mockGet.mock.calls[1][1].redirect).toBe('manual');
   });
 
   it('does not forward the token on a scheme downgrade to the same host', async () => {
@@ -171,7 +183,7 @@ describe('GET /api/artifacts/download', () => {
       .mockResolvedValueOnce(ok());
 
     await GET(req());
-    expect(mockGet.mock.calls[1][1].headers).toEqual({});
+    expect(sentHeaders(1)).toEqual({});
   });
 
   it('does not re-attach the token when a foreign host redirects back', async () => {
@@ -180,7 +192,7 @@ describe('GET /api/artifacts/download', () => {
       .mockResolvedValueOnce(ok());
     await GET(req());
     for (const call of mockGet.mock.calls.slice(1)) {
-      expect(JSON.stringify(call[1].headers)).not.toContain('plain-token');
+      expect(JSON.stringify((call[1] as RequestInit).headers)).not.toContain('plain-token');
     }
   });
 
@@ -192,34 +204,117 @@ describe('GET /api/artifacts/download', () => {
   });
 
   it('stops after too many redirects', async () => {
-    mockGet.mockResolvedValue(redirect('/loop'));
+    mockGet.mockImplementation(async () => redirect('/loop'));
     const res = await GET(req());
     expect(res.status).toBe(502);
     expect(mockGet).toHaveBeenCalledTimes(4);
   });
 
   it('returns 502 for a redirect without a location', async () => {
-    mockGet.mockResolvedValueOnce({ status: 302, headers: {}, data: Buffer.alloc(0) });
+    mockGet.mockResolvedValueOnce(new Response(null, { status: 302 }));
     const res = await GET(req());
     expect(res.status).toBe(502);
   });
 
   it('maps GitLab 404 without leaking upstream details', async () => {
-    const err = Object.assign(new Error('Request failed'), {
-      isAxiosError: true,
-      response: { status: 404, data: { message: 'internal detail' } },
-      config: { headers: { 'PRIVATE-TOKEN': 'plain-token' } },
-    });
-    mockGet.mockRejectedValueOnce(err);
+    mockGet.mockResolvedValueOnce(new Response('{"message":"internal detail"}', { status: 404 }));
     const res = await GET(req());
     expect(res.status).toBe(404);
     const body = await res.json();
     expect(body.error).toBe('Artifact not found');
+    expect(JSON.stringify(body)).not.toContain('internal detail');
+  });
+
+  it('maps other upstream errors to 502', async () => {
+    mockGet.mockResolvedValueOnce(new Response('boom', { status: 500 }));
+    expect((await GET(req())).status).toBe(502);
   });
 
   it('returns 502 on network errors', async () => {
-    mockGet.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    mockGet.mockRejectedValueOnce(new TypeError('fetch failed'));
     const res = await GET(req());
     expect(res.status).toBe(502);
+  });
+
+  it('streams the upstream body instead of buffering it', async () => {
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        if (pulls > 3) controller.close();
+        else controller.enqueue(new TextEncoder().encode(`chunk${pulls};`));
+      },
+    });
+    const upstream = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': '21' },
+    });
+    mockGet.mockResolvedValueOnce(upstream);
+
+    const res = await GET(req());
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/octet-stream');
+    expect(res.headers.get('content-length')).toBe('21');
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="artifacts.zip"');
+    // Nothing was read before the client consumed the response.
+    expect(pulls).toBeLessThanOrEqual(1);
+    expect(await res.text()).toBe('chunk1;chunk2;chunk3;');
+  });
+
+  describe('SSRF protection on redirects', () => {
+    it.each([
+      'http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+      'http://127.0.0.1:6379/',
+      'http://[::1]/x',
+      'http://10.0.0.7/bucket/a.zip',
+      'http://100.64.1.1/a.zip',
+    ])('refuses a redirect to %s', async (target) => {
+      mockGet.mockResolvedValueOnce(redirect(target));
+      const res = await GET(req());
+      expect(res.status).toBe(502);
+      expect((await res.json()).error).toBe('GitLab returned an unsafe redirect');
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a redirect to a hostname that resolves to a private address', async () => {
+      mockLookup.mockResolvedValue([{ address: '172.20.0.3', family: 4 }]);
+      mockGet.mockResolvedValueOnce(redirect('https://minio.internal/bucket/a.zip'));
+      const res = await GET(req());
+      expect(res.status).toBe(502);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a GitLab on a private network and redirects that stay on it', async () => {
+      const internal = 'http://10.0.0.5:8080';
+      mockUser.mockResolvedValue(user({ gitlabUrl: internal }));
+      mockGet
+        .mockResolvedValueOnce(redirect('/api/v4/projects/1/jobs/2/artifacts/final'))
+        .mockResolvedValueOnce(ok());
+
+      const res = await GET(req());
+
+      expect(res.status).toBe(200);
+      expect(mockGet.mock.calls.map((c) => c[0])).toEqual([
+        `${internal}/api/v4/projects/1/jobs/2/artifacts`,
+        `${internal}/api/v4/projects/1/jobs/2/artifacts/final`,
+      ]);
+      expect(mockLookup).not.toHaveBeenCalled();
+    });
+
+    it('blocks a private GitLab redirecting to another private host', async () => {
+      mockUser.mockResolvedValue(user({ gitlabUrl: 'http://10.0.0.5' }));
+      mockGet.mockResolvedValueOnce(redirect('http://10.0.0.6/other'));
+      expect((await GET(req())).status).toBe(502);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows private object storage with ALLOW_PRIVATE_ARTIFACT_REDIRECTS=true', async () => {
+      process.env.ALLOW_PRIVATE_ARTIFACT_REDIRECTS = 'true';
+      mockGet.mockResolvedValueOnce(redirect('http://10.0.0.7/bucket/a.zip')).mockResolvedValueOnce(ok());
+      const res = await GET(req());
+      expect(res.status).toBe(200);
+      expect(sentHeaders(1)).toEqual({});
+    });
   });
 });
