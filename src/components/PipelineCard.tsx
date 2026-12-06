@@ -1,10 +1,9 @@
 'use client';
 
 import { Pipeline } from '@/lib/gitlab-api';
-import { getStatusColor, getStatusIcon, formatRelativeTime, formatDuration } from '@/lib/utils';
-import { ExternalLink, RotateCw, X, GitBranch } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { useTheme } from '@/hooks/useTheme';
+import { formatRelativeTime, formatDuration } from '@/lib/utils';
+import { Clock, ExternalLink, GitBranch, GitCommit, RotateCw, X } from 'lucide-react';
+import { StatusBadge } from './ui/StatusBadge';
 
 interface PipelineCardProps {
   pipeline: Pipeline;
@@ -15,129 +14,101 @@ interface PipelineCardProps {
   index?: number;
 }
 
-export default function PipelineCard({ pipeline, projectName, onClick, onRetry, onCancel, index }: PipelineCardProps) {
-  const { theme, textPrimary, textSecondary, card } = useTheme();
+const actionButton =
+  'inline-flex h-7 w-7 items-center justify-center rounded-md border border-gl-border-strong bg-gl-raised text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus';
 
+export default function PipelineCard({ pipeline, projectName, onClick, onRetry, onCancel, index }: PipelineCardProps) {
   return (
     <div
       onClick={onClick}
-      className={`rounded-xl p-4 transition-all cursor-pointer group ${card} ${
-        theme === 'light'
-          ? 'shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.08)]'
-          : 'hover:border-zinc-700'
-      }`}
+      className="group cursor-pointer rounded-lg border border-gl-border bg-gl-card p-4 transition-colors hover:border-gl-border-strong hover:bg-gl-hover/40"
     >
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex items-center gap-2 flex-1">
-          {/* Build Number Badge */}
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {index !== undefined && (
-            <div className={`w-6 h-6 rounded flex items-center justify-center text-[10px] font-bold shrink-0 ${
-              index === 0 ? 'bg-orange-500/20 text-orange-500' :
-              index === 1 ? 'bg-orange-500/15 text-orange-400' :
-              index === 2 ? 'bg-orange-500/10 text-orange-300' :
-              theme === 'light' ? 'bg-gray-100 text-gray-500' : 'bg-zinc-800 text-zinc-500'
-            }`}>
-              {index + 1}
-            </div>
+            <span className="tabular w-6 shrink-0 text-right text-xs text-gl-text-muted">{index + 1}</span>
           )}
-          <div className={cn(
-            'px-3 py-1 rounded-md border text-xs font-semibold uppercase flex items-center gap-1',
-            getStatusColor(pipeline.status)
-          )}>
-            <span>{getStatusIcon(pipeline.status)}</span>
-            <span>{pipeline.status}</span>
-          </div>
-          <div className="flex-1">
-            <p className={`font-medium ${textPrimary}`}>#{pipeline.id}</p>
-            {projectName && (
-              <p className={`text-xs ${textSecondary}`}>{projectName}</p>
-            )}
+          <StatusBadge status={pipeline.status} />
+          <div className="min-w-0 flex-1">
+            <p className="tabular text-sm font-semibold text-gl-link">#{pipeline.id}</p>
+            {projectName && <p className="truncate text-xs text-gl-text-subtle">{projectName}</p>}
           </div>
         </div>
         <a
           href={pipeline.web_url}
           target="_blank"
           rel="noopener noreferrer"
-          className={`transition-colors ${
-            theme === 'light' ? 'text-[#86868b] hover:text-[#1d1d1f]' : 'text-zinc-500 hover:text-white'
-          }`}
+          className="rounded-md p-1 text-gl-text-muted hover:bg-gl-hover hover:text-gl-text"
+          title="Open in GitLab"
           onClick={(e) => e.stopPropagation()}
         >
-          <ExternalLink className="w-4 h-4" />
+          <ExternalLink className="h-4 w-4" />
         </a>
       </div>
 
-      <div className="space-y-2 mb-3">
-        <div className="flex items-center gap-2">
-          <GitBranch className={`w-3.5 h-3.5 ${textSecondary}`} />
-          <span className={`text-sm font-mono px-2 py-0.5 rounded ${
-            theme === 'light' ? 'bg-[#f5f5f7] text-[#1d1d1f] border border-[#d2d2d7]' : 'bg-zinc-800 text-white'
-          }`}>
+      <div className="mb-3 space-y-1.5 text-sm">
+        <div className="flex min-w-0 items-center gap-2">
+          <GitBranch className="h-3.5 w-3.5 shrink-0 text-gl-text-muted" />
+          <span className="truncate rounded-md bg-gl-neutral-bg px-1.5 font-mono text-xs leading-5 text-gl-text">
             {pipeline.ref}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`text-sm ${textSecondary}`}>Commit:</span>
-          <span className={`text-sm font-mono ${textSecondary}`}>
-            {pipeline.sha.substring(0, 8)}
-          </span>
+        <div className="flex items-center gap-2 text-gl-text-subtle">
+          <GitCommit className="h-3.5 w-3.5 shrink-0 text-gl-text-muted" />
+          <span className="font-mono text-xs">{pipeline.sha.substring(0, 8)}</span>
         </div>
       </div>
 
-      <div className={`flex items-center justify-between pt-3 border-t ${
-        theme === 'light' ? 'border-[#d2d2d7]' : 'border-zinc-800'
-      }`}>
-        <div className={`flex items-center gap-4 text-xs ${textSecondary}`}>
+      <div className="flex items-center justify-between border-t border-gl-border pt-3">
+        <div className="tabular flex items-center gap-3 text-xs text-gl-text-subtle">
           <span>{formatRelativeTime(pipeline.updated_at)}</span>
           {pipeline.duration && (
-            <>
-              <span>•</span>
-              <span>{formatDuration(pipeline.duration)}</span>
-            </>
+            <span className="flex items-center gap-1">
+              <Clock className="h-3 w-3" />
+              {formatDuration(pipeline.duration)}
+            </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           {pipeline.status === 'failed' && onRetry && (
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onRetry();
               }}
-              className="p-1.5 rounded-md bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 transition-colors"
+              className={actionButton}
               title="Retry pipeline"
+              aria-label="Retry pipeline"
             >
-              <RotateCw className="w-4 h-4" />
+              <RotateCw className="h-3.5 w-3.5" />
             </button>
           )}
           {(pipeline.status === 'running' || pipeline.status === 'pending') && onCancel && (
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onCancel();
               }}
-              className="p-1.5 rounded-md bg-red-500/10 text-red-500 hover:bg-red-500/20 transition-colors"
+              className={actionButton}
               title="Cancel pipeline"
+              aria-label="Cancel pipeline"
             >
-              <X className="w-4 h-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
       </div>
 
       {pipeline.user && (
-        <div className={`flex items-center gap-2 mt-3 pt-3 border-t ${
-          theme === 'light' ? 'border-[#d2d2d7]' : 'border-zinc-800'
-        }`}>
+        <div className="mt-3 flex items-center gap-2 border-t border-gl-border pt-3">
           {pipeline.user.avatar_url && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={pipeline.user.avatar_url}
-              alt={pipeline.user.name}
-              className="w-6 h-6 rounded-full"
-            />
+            <img src={pipeline.user.avatar_url} alt={pipeline.user.name} className="h-5 w-5 rounded-full" />
           )}
-          <span className={`text-xs ${textSecondary}`}>{pipeline.user.name}</span>
+          <span className="text-xs text-gl-text-subtle">{pipeline.user.name}</span>
         </div>
       )}
     </div>
