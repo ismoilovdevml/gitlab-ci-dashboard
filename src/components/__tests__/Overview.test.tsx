@@ -171,6 +171,30 @@ describe('Overview', () => {
     expect(mockApi.getPipelines).toHaveBeenCalledTimes(3);
   });
 
+  it('lets a slow cycle finish instead of aborting it on the next tick', async () => {
+    let seenSignal: AbortSignal | undefined;
+    let resolveSlow: ((value: unknown) => void) | undefined;
+    const pipelines = await mockApi.getPipelines();
+    mockApi.getPipelines.mockClear();
+    mockApi.getPipelines.mockImplementationOnce((_id: number, _page: number, _per: number, options: { signal?: AbortSignal }) => {
+      seenSignal = options.signal;
+      return new Promise((resolve) => { resolveSlow = resolve; });
+    });
+    render(<Overview />);
+    await flush();
+    expect(mockApi.getPipelines).toHaveBeenCalledTimes(1);
+
+    // Two ticks pass while the first cycle is still waiting on GitLab.
+    await flush(20000);
+    expect(seenSignal?.aborted).toBe(false);
+    expect(mockApi.getPipelines).toHaveBeenCalledTimes(1);
+
+    resolveSlow?.(pipelines);
+    await flush();
+    await flush(10000);
+    expect(mockApi.getPipelines).toHaveBeenCalledTimes(2);
+  });
+
   it('aborts the in-flight requests on unmount', async () => {
     let seenSignal: AbortSignal | undefined;
     mockApi.getPipelines.mockImplementation((_id: number, _page: number, _per: number, options: { signal?: AbortSignal }) => {

@@ -145,17 +145,28 @@ export default function Overview() {
     }
   }, []);
 
-  // Poll while the tab is visible; each cycle aborts the previous one.
+  // Poll while the tab is visible. A timer tick never cuts short a cycle that
+  // is still running (a slow GitLab would otherwise never finish one); an
+  // explicit refresh or the tab becoming visible again starts a fresh cycle.
   useEffect(() => {
     let controller: AbortController | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
     let loadedOnce = false;
+    let inFlight = false;
 
-    const run = () => {
+    const start = () => {
       controller?.abort();
-      controller = new AbortController();
+      const current = new AbortController();
+      controller = current;
       loadedOnce = true;
-      void load(controller.signal);
+      inFlight = true;
+      void load(current.signal).finally(() => {
+        if (controller === current) inFlight = false;
+      });
+    };
+    const run = () => start();
+    const tick = () => {
+      if (!inFlight) start();
     };
     const stopTimer = () => {
       if (timer !== null) clearInterval(timer);
@@ -163,7 +174,7 @@ export default function Overview() {
     };
     const startTimer = () => {
       stopTimer();
-      if (autoRefresh) timer = setInterval(run, refreshInterval);
+      if (autoRefresh) timer = setInterval(tick, refreshInterval);
     };
     const onVisibilityChange = () => {
       if (document.hidden) {
