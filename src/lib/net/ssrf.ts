@@ -2,13 +2,16 @@
  * Server-side request forgery guard for outbound requests to URLs that users
  * control (alert webhook URLs, redirects returned by GitLab).
  *
- * The host is resolved and every address it resolves to must be public. This
- * is a check-then-connect guard: a DNS server that answers differently on the
- * second lookup (rebinding) is not covered. Callers also refuse redirects (or
- * re-check every hop), which closes the common bypass.
+ * Two layers: `assertPublicUrl` resolves the host up front and gives a clear
+ * error, and `publicOnlyDispatcher` re-checks the address the socket actually
+ * connects to, so a DNS server that answers differently on the second lookup
+ * (rebinding) cannot reach a private address. Callers also refuse redirects
+ * (or re-check every hop).
  */
+import dns, { type LookupAddress, type LookupOptions } from 'node:dns';
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { Agent, type Dispatcher } from 'undici';
 
 /** The target is not allowed; the message is safe to show to the user. */
 export class UnsafeTargetError extends Error {
@@ -96,6 +99,44 @@ export async function assertPublicUrl(url: string | URL): Promise<void> {
     throw new UnsafeTargetError('The URL must use http or https');
   }
   await assertPublicHost(parsed.hostname);
+}
+
+type LookupCallback = (
+  error: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number
+) => void;
+
+/**
+ * `dns.lookup` replacement for outbound sockets: resolves as usual, then fails
+ * the connection if any resolved address is private.
+ */
+export function publicOnlyLookup(hostname: string, options: LookupOptions, callback: LookupCallback): void {
+  dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) {
+      callback(error, []);
+      return;
+    }
+    const list = addresses as LookupAddress[];
+    if (list.length === 0 || list.some((entry) => isPrivateAddress(entry.address))) {
+      callback(new UnsafeTargetError(`The host ${hostname} points to a private or local network address`), []);
+      return;
+    }
+    if (options.all) callback(null, list);
+    else callback(null, list[0].address, list[0].family);
+  });
+}
+
+let publicDispatcher: Agent | null = null;
+
+/**
+ * Dispatcher for `fetch(url, { dispatcher })` whose sockets can only connect to
+ * public addresses, checked at connect time (closes DNS rebinding).
+ * IP-literal hosts skip DNS, so callers still run `assertPublicUrl` first.
+ */
+export function publicOnlyDispatcher(): Dispatcher {
+  publicDispatcher ??= new Agent({ connect: { lookup: publicOnlyLookup } });
+  return publicDispatcher;
 }
 
 function envFlag(name: string): boolean {

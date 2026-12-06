@@ -7,6 +7,9 @@
  * user names come from GitLab and may contain markup characters.
  */
 
+import type { Dispatcher } from 'undici';
+import { allowPrivateWebhookTargets, publicOnlyDispatcher } from '@/lib/net/ssrf';
+
 export interface TelegramConfig {
   botToken: string;
   chatId: string;
@@ -140,14 +143,18 @@ function renderDiscordBody(alert: AlertMessage): string {
 }
 
 function postJson(url: string, body: unknown, options: SendOptions = {}): Promise<Response> {
-  return fetch(url, {
+  const init: RequestInit & { dispatcher?: Dispatcher } = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     // Webhook endpoints do not redirect; following one would let a saved URL bounce elsewhere.
     redirect: 'error',
     signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
-  });
+  };
+  // Re-check the address at connect time, so a host that resolved to a public
+  // address during validation cannot be re-pointed at an internal one.
+  if (!allowPrivateWebhookTargets()) init.dispatcher = publicOnlyDispatcher();
+  return fetch(url, init);
 }
 
 export async function sendTelegramAlert(
