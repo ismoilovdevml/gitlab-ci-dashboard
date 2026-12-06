@@ -35,10 +35,40 @@ beforeEach(() => {
 });
 
 describe('getScopedPrisma', () => {
-  it('returns the base client when there is no organization', () => {
+  it('scopes a user without an organization to rows without an organization', async () => {
     const client = getScopedPrisma(null);
-    expect(mockExtends).not.toHaveBeenCalled();
-    expect(client).toHaveProperty('$extends');
+    expect(mockExtends).toHaveBeenCalledTimes(1);
+    expect(client).toEqual({ extended: true });
+    const query = jest.fn().mockResolvedValue('ok');
+
+    for (const [model, operation] of [
+      ['AlertChannel', 'findMany'],
+      ['AlertHistory', 'deleteMany'],
+      ['Deployment', 'findFirst'],
+      ['Dashboard', 'delete'],
+      ['GitLabConfig', 'count'],
+    ]) {
+      await capturedAllOperations!({ model, operation, args: {}, query });
+      expect(query).toHaveBeenLastCalledWith({ where: { organizationId: null } });
+    }
+
+    await capturedAllOperations!({ model: 'AlertChannel', operation: 'create', args: { data: { type: 'slack' } }, query });
+    expect(query).toHaveBeenLastCalledWith({ data: { type: 'slack', organizationId: null } });
+  });
+
+  it('does not let an org-less user reach another organization', () => {
+    expect(() => applyOrgScope(null, 'findMany', { where: { organizationId: 'org-b' } })).toThrow(
+      OrgScopeViolationError
+    );
+    expect(() => applyOrgScope(null, 'create', { data: { organizationId: 'org-b' } })).toThrow(
+      OrgScopeViolationError
+    );
+    expect(() =>
+      applyOrgScope(null, 'deleteMany', { where: { OR: [{ organizationId: { not: null } }] } })
+    ).toThrow(OrgScopeViolationError);
+    expect(applyOrgScope(null, 'deleteMany', { where: { OR: [{ id: 'x' }, { id: 'y' }] } })).toEqual({
+      where: { OR: [{ id: 'x' }, { id: 'y' }], organizationId: null },
+    });
   });
 
   it('scopes queries on org-scoped models and passes others through', async () => {

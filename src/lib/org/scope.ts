@@ -43,7 +43,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * inside AND/OR/NOT. Only an exact match of the scoped id is accepted, so filter objects
  * such as `{ in: [...] }` or `{ not: ... }` are rejected too.
  */
-export function assertWhereInScope(organizationId: string, where: unknown, context = 'where'): void {
+export function assertWhereInScope(organizationId: string | null, where: unknown, context = 'where'): void {
   if (!isPlainObject(where)) return;
 
   if ('organizationId' in where && where.organizationId !== organizationId) {
@@ -64,7 +64,7 @@ export function assertWhereInScope(organizationId: string, where: unknown, conte
  * Reject write data that would place a record in (or move it to) another organization,
  * either via `organizationId` or via the `organization` relation.
  */
-export function assertDataInScope(organizationId: string, data: unknown, context = 'data'): void {
+export function assertDataInScope(organizationId: string | null, data: unknown, context = 'data'): void {
   const rows = Array.isArray(data) ? data : [data];
   rows.forEach((row, i) => {
     if (!isPlainObject(row)) return;
