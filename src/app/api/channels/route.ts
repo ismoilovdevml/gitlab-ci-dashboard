@@ -4,7 +4,14 @@ import { cacheHelpers } from '@/lib/db/redis';
 import { requireCsrf } from '@/lib/csrf';
 import { createLogger, logSecurityEvent } from '@/lib/logger';
 import { alertChannelSaveSchema, alertChannelTypeSchema } from '@/lib/validation';
-import { buildChannelConfig, ChannelSaveError, toMaskedChannel, type MaskedChannel } from '@/lib/notifications';
+import {
+  assertWebhookTargetAllowed,
+  buildChannelConfig,
+  ChannelConfigError,
+  ChannelSaveError,
+  toMaskedChannel,
+  type MaskedChannel,
+} from '@/lib/notifications';
 import { canManageAlertChannels } from '@/lib/notifications/access';
 import type { AuthContext } from '@/lib/auth/types';
 import type { Prisma } from '@prisma/client';
@@ -17,6 +24,12 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 // Only masked configs are cached, so secrets never reach Redis through this route.
 function channelsCacheKey(organizationId: string | null): string {
   return `alert:channels:masked:${organizationId ?? 'default'}`;
+}
+
+/** The URL a channel posts to, for the types that post to a user-supplied URL. */
+function channelTargetUrl(config: Record<string, unknown>): string | null {
+  const url = config.webhookUrl ?? config.url;
+  return typeof url === 'string' && url !== '' ? url : null;
 }
 
 function json(body: unknown, status = 200) {
@@ -90,8 +103,11 @@ export async function POST(request: NextRequest) {
         submitted,
         existing?.config ?? null
       );
+      // Refuse loopback, private and metadata addresses before anything is stored.
+      const target = channelTargetUrl(saved.config);
+      if (target) await assertWebhookTargetAllowed(target);
     } catch (error) {
-      if (error instanceof ChannelSaveError) {
+      if (error instanceof ChannelSaveError || error instanceof ChannelConfigError) {
         return json({ error: error.message }, 400);
       }
       throw error;

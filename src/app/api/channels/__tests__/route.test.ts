@@ -6,6 +6,7 @@ import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { cacheHelpers } from '@/lib/db/redis';
 import { checkOrgAccess } from '@/lib/org/scope';
 import { csrfRequest, TEST_SESSION_SECRET } from '@/lib/testing/csrf';
+import { lookup } from 'node:dns/promises';
 
 jest.mock('@/lib/db/scoped-prisma', () => ({
   getOrgPrisma: jest.fn(),
@@ -18,6 +19,8 @@ jest.mock('@/lib/db/redis', () => ({
   },
 }));
 
+jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
+
 jest.mock('@/lib/org/scope', () => ({
   checkOrgAccess: jest.fn(),
 }));
@@ -26,6 +29,7 @@ const mockGetOrgPrisma = getOrgPrisma as jest.Mock;
 const mockGetOrSet = cacheHelpers.getOrSet as jest.Mock;
 const mockInvalidate = cacheHelpers.invalidate as jest.Mock;
 const mockCheckOrgAccess = checkOrgAccess as jest.Mock;
+const mockLookup = lookup as unknown as jest.Mock;
 
 const BOT_TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
 const SLACK_URL = 'https://hooks.slack.com/services/T000/B000/SLACKSECRETVALUE1234';
@@ -95,6 +99,7 @@ describe('/api/channels', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
     consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
       jest.spyOn(console, level).mockImplementation(() => undefined)
     );
@@ -261,6 +266,40 @@ describe('/api/channels', () => {
       expect((await res.json()).error).toMatch(message);
       expect(db.alertChannel.update).not.toHaveBeenCalled();
       expect(db.alertChannel.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the cloud metadata address', 'http://169.254.169.254/latest/meta-data/'],
+      ['loopback', 'http://127.0.0.1:6379/'],
+      ['an IPv6 loopback', 'http://[::1]/hook'],
+      ['an RFC 1918 address', 'https://10.1.2.3/hook'],
+    ])('rejects a webhook URL pointing at %s', async (_, webhookUrl) => {
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl } });
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/private or local network/);
+      expect(db.alertChannel.update).not.toHaveBeenCalled();
+      expect(db.alertChannel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a hostname that resolves to a private address', async () => {
+      mockLookup.mockResolvedValue([{ address: '192.168.0.10', family: 4 }]);
+      const res = await post({ type: 'webhook', enabled: true, config: { url: 'https://intranet.example/hook' } });
+
+      expect(res.status).toBe(400);
+      expect(mockLookup).toHaveBeenCalledWith('intranet.example', { all: true, verbatim: true });
+    });
+
+    it('accepts an intranet webhook with ALLOW_PRIVATE_WEBHOOK_TARGETS=true', async () => {
+      process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS = 'true';
+      try {
+        rows = [];
+        const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: 'http://10.0.0.5/hooks/x' } });
+        expect(res.status).toBe(200);
+        expect(rows).toHaveLength(1);
+      } finally {
+        delete process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS;
+      }
     });
 
     it('rejects a bad Telegram chat id', async () => {
