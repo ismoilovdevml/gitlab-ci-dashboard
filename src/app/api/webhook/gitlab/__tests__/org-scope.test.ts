@@ -23,6 +23,15 @@ const mockDb = {
   channels: [] as Channel[],
 };
 
+// Webhook hosts in these tests are fake; resolve them to a public address for the SSRF check.
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+
+jest.mock('@/lib/db/redis', () => ({
+  cacheHelpers: { invalidate: jest.fn().mockResolvedValue(0) },
+}));
+
 jest.mock('@/lib/db/prisma', () => ({
   __esModule: true,
   default: {
@@ -88,7 +97,7 @@ function webhook(opts: { org?: string; token?: string } = {}) {
         created_at: '',
         finished_at: '',
         duration: 10,
-        web_url: 'https://gitlab.example.com/api/-/pipelines/5',
+        url: 'https://gitlab.example.com/api/-/pipelines/5',
       },
     }),
   });
@@ -249,16 +258,18 @@ describe('POST /api/webhook/gitlab organization scoping', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('still accepts requests when no secret is configured (unchanged behaviour)', async () => {
+    it('refuses every request when no secret is configured (fails closed)', async () => {
       delete process.env.GITLAB_WEBHOOK_SECRET;
       mockDb.orgs = [{ id: ORG_A }];
       mockDb.channels = [slack('a1', ORG_A)];
 
-      const res = await POST(webhook());
-
-      expect(res.status).toBe(200);
-      expect(notifiedUrls(fetchMock)).toEqual(['https://hooks.slack.test/a1']);
-      expect(historyOrgIds()).toEqual([ORG_A]);
+      for (const token of [undefined, '', 'anything']) {
+        const res = await POST(webhook({ token }));
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ error: 'Webhook secret not configured' });
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(historyCreate).not.toHaveBeenCalled();
     });
   });
 });

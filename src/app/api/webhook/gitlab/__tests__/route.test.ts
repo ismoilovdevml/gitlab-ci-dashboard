@@ -5,6 +5,15 @@ import { NextRequest } from 'next/server';
 import { POST } from '../route';
 import prisma from '@/lib/db/prisma';
 
+// Webhook hosts in these tests are fake; resolve them to a public address for the SSRF check.
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+
+jest.mock('@/lib/db/redis', () => ({
+  cacheHelpers: { invalidate: jest.fn().mockResolvedValue(0) },
+}));
+
 jest.mock('@/lib/db/prisma', () => ({
   __esModule: true,
   default: {
@@ -40,7 +49,7 @@ function makeRequest(token?: string) {
         created_at: '',
         finished_at: '',
         duration: 61,
-        web_url: 'https://gitlab.example.com/demo/-/pipelines/99',
+        url: 'https://gitlab.example.com/demo/-/pipelines/99',
       },
     }),
   });
