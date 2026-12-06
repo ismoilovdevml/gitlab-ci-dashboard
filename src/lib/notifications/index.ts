@@ -8,6 +8,7 @@ import {
   type WebhookUrlConfig,
 } from './senders';
 import { allowPrivateWebhookTargets, assertPublicUrl, UnsafeTargetError } from '@/lib/net/ssrf';
+import { ChannelSecretError, openChannelConfig } from './channel-config';
 
 export * from './senders';
 export * from './channel-config';
@@ -96,13 +97,23 @@ async function parseDeliverableWebhook(config: unknown): Promise<WebhookUrlConfi
   return parsed;
 }
 
-/** Validate a stored channel config and send one alert through it. */
+function openStoredConfig(type: DeliverableChannelType, stored: unknown): Record<string, unknown> {
+  try {
+    return openChannelConfig(type, stored);
+  } catch (error) {
+    if (error instanceof ChannelSecretError) throw new ChannelConfigError(error.message);
+    throw error;
+  }
+}
+
+/** Decrypt and validate a stored channel config and send one alert through it. */
 export async function sendChannelAlert(
   type: DeliverableChannelType,
-  config: unknown,
+  storedConfig: unknown,
   alert: AlertMessage,
   options?: SendOptions
 ): Promise<void> {
+  const config = openStoredConfig(type, storedConfig);
   switch (type) {
     case 'telegram':
       return sendTelegramAlert(parseTelegramConfig(config), alert, options);

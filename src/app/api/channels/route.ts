@@ -9,6 +9,8 @@ import {
   buildChannelConfig,
   ChannelConfigError,
   ChannelSaveError,
+  openChannelConfigLenient,
+  sealChannelConfig,
   toMaskedChannel,
   type MaskedChannel,
 } from '@/lib/notifications';
@@ -101,7 +103,8 @@ export async function POST(request: NextRequest) {
         type,
         parsed.data.enabled ?? existing?.enabled ?? false,
         submitted,
-        existing?.config ?? null
+        // Masked round trips are compared with the decrypted stored secrets.
+        existing ? openChannelConfigLenient(type, existing.config) : null
       );
       // Refuse loopback, private and metadata addresses before anything is stored.
       const target = channelTargetUrl(saved.config);
@@ -113,13 +116,16 @@ export async function POST(request: NextRequest) {
       throw error;
     }
 
+    // Secrets are encrypted at rest (when TOKEN_ENCRYPTION_KEY is set). A kept
+    // secret is re-encrypted, which also upgrades rows saved in plain text.
+    const config = sealChannelConfig(type, saved.config) as Prisma.InputJsonObject;
     const channel = existing
       ? await db.alertChannel.update({
           where: { id: existing.id },
-          data: { enabled: saved.enabled, config: saved.config as Prisma.InputJsonObject },
+          data: { enabled: saved.enabled, config },
         })
       : await db.alertChannel.create({
-          data: { type, enabled: saved.enabled, config: saved.config as Prisma.InputJsonObject },
+          data: { type, enabled: saved.enabled, config },
         });
 
     await cacheHelpers.invalidate(channelsCacheKey(auth.organizationId));

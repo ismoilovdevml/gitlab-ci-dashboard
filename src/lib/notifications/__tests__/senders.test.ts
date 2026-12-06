@@ -10,6 +10,7 @@ import {
   sendDiscordAlert,
   sendSlackAlert,
   sendTelegramAlert,
+  sealChannelConfig,
 } from '@/lib/notifications';
 import { renderTelegramHtml, type AlertMessage } from '@/lib/notifications/senders';
 import { startMockWebhookServer, type MockWebhookServer } from '@/lib/notifications/testing/mock-webhook-server';
@@ -210,6 +211,26 @@ describe('send-time webhook target check', () => {
       sendChannelAlert('slack', { webhookUrl: 'https://hooks.internal.example/x' }, ALERT)
     ).rejects.toThrow(ChannelConfigError);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('decrypts a sealed stored config before sending', async () => {
+    const originalKey = process.env.TOKEN_ENCRYPTION_KEY;
+    process.env.TOKEN_ENCRYPTION_KEY = 'senders-test-key';
+    try {
+      mockLookup.mockResolvedValue([{ address: '34.1.2.3', family: 4 }]);
+      const sealed = sealChannelConfig('slack', { webhookUrl: 'https://hooks.slack.com/services/x' });
+      expect(String(sealed.webhookUrl)).toMatch(/^sec:/);
+
+      await sendChannelAlert('slack', sealed, ALERT);
+      expect(fetchMock.mock.calls[0][0]).toBe('https://hooks.slack.com/services/x');
+
+      process.env.TOKEN_ENCRYPTION_KEY = 'rotated';
+      await expect(sendChannelAlert('slack', sealed, ALERT)).rejects.toThrow(ChannelConfigError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = originalKey;
+    }
   });
 
   it('posts to a public host', async () => {

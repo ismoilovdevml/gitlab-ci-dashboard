@@ -1,9 +1,10 @@
 /**
- * Which alert channel config fields are secret, how they are shown to the
- * browser, and how a save that leaves them masked or blank keeps the stored
- * value.
+ * Which alert channel config fields are secret, how they are encrypted at
+ * rest, how they are shown to the browser, and how a save that leaves them
+ * masked or blank keeps the stored value.
  */
 import { alertChannelSchema, type AlertChannelType } from '@/lib/validation';
+import { decryptSecret, encryptSecret, isEncryptedSecret } from '@/lib/gitlab/token';
 
 interface ChannelFieldSpec {
   /** Returned to the browser as stored. */
@@ -75,6 +76,69 @@ function isSet(value: unknown): value is string {
   return typeof value === 'string' && value !== '';
 }
 
+/** A stored channel secret could not be decrypted (TOKEN_ENCRYPTION_KEY missing or changed). */
+export class ChannelSecretError extends Error {
+  constructor() {
+    super('A stored channel secret cannot be decrypted; check TOKEN_ENCRYPTION_KEY or enter it again');
+    this.name = 'ChannelSecretError';
+  }
+}
+
+function mapSecrets(
+  type: string,
+  config: unknown,
+  fn: (value: string) => string | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...asRecord(config) };
+  if (!isAlertChannelType(type)) return out;
+  for (const field of CHANNEL_FIELDS[type].secretFields) {
+    const value = out[field];
+    if (!isSet(value)) continue;
+    const mapped = fn(value);
+    if (mapped === undefined) delete out[field];
+    else out[field] = mapped;
+  }
+  return out;
+}
+
+/**
+ * Encrypt the secret fields of a channel config for storage (`sec:` values,
+ * see encryptSecret). Without TOKEN_ENCRYPTION_KEY they stay plain text.
+ * Already encrypted values are kept.
+ */
+export function sealChannelConfig(type: string, config: unknown): Record<string, unknown> {
+  return mapSecrets(type, config, (value) => (isEncryptedSecret(value) ? value : encryptSecret(value)));
+}
+
+/**
+ * Decrypt the secret fields of a stored channel config. Values without the
+ * `sec:` prefix (rows saved before encryption, or without a key) are returned
+ * as-is. Throws ChannelSecretError when a value cannot be decrypted.
+ */
+export function openChannelConfig(type: string, config: unknown): Record<string, unknown> {
+  return mapSecrets(type, config, (value) => {
+    try {
+      return decryptSecret(value);
+    } catch {
+      throw new ChannelSecretError();
+    }
+  });
+}
+
+/**
+ * Like openChannelConfig, but a secret that cannot be decrypted is treated as
+ * not set: it is shown as missing and must be entered again on save.
+ */
+export function openChannelConfigLenient(type: string, config: unknown): Record<string, unknown> {
+  return mapSecrets(type, config, (value) => {
+    try {
+      return decryptSecret(value);
+    } catch {
+      return undefined;
+    }
+  });
+}
+
 /** `***` plus, for long random secrets, the last four characters. */
 export function maskSecret(value: string, withHint: boolean): string {
   return withHint && value.length >= MIN_LENGTH_FOR_HINT
@@ -89,7 +153,8 @@ export function maskSecret(value: string, withHint: boolean): string {
 export function maskChannelConfig(type: string, config: unknown): Record<string, unknown> {
   if (!isAlertChannelType(type)) return {};
   const spec = CHANNEL_FIELDS[type];
-  const stored = asRecord(config);
+  // Hints are taken from the decrypted value, never from the ciphertext.
+  const stored = openChannelConfigLenient(type, config);
   const masked: Record<string, unknown> = {};
   for (const field of spec.publicFields) {
     if (stored[field] !== undefined) masked[field] = stored[field];

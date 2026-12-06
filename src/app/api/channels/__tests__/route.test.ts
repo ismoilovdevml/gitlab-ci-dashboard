@@ -376,4 +376,57 @@ describe('/api/channels', () => {
       expect(db.alertChannel.delete).not.toHaveBeenCalled();
     });
   });
+
+  describe('secrets at rest', () => {
+    const originalKey = process.env.TOKEN_ENCRYPTION_KEY;
+
+    beforeEach(() => {
+      process.env.TOKEN_ENCRYPTION_KEY = 'channels-route-test-key';
+    });
+
+    afterEach(() => {
+      if (originalKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = originalKey;
+    });
+
+    it('stores new secrets encrypted and still masks them with a hint', async () => {
+      rows = [];
+
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: SLACK_URL, channel: '#ci' } });
+
+      expect(res.status).toBe(200);
+      const stored = rows[0].config;
+      expect(String(stored.webhookUrl)).toMatch(/^sec:/);
+      expect(stored.channel).toBe('#ci');
+      expect(JSON.stringify(rows)).not.toContain('SLACKSECRETVALUE');
+      expect((await res.json()).config).toEqual({ webhookUrl: '***1234', channel: '#ci' });
+
+      const list = await (await GET()).json();
+      expect(list.channels[0].config).toEqual({ webhookUrl: '***1234', channel: '#ci' });
+    });
+
+    it('keeps an encrypted secret on a masked round trip', async () => {
+      rows = [];
+      await post({ type: 'telegram', enabled: true, config: { botToken: BOT_TOKEN, chatId: '-100123' } });
+      const sealedBefore = rows[0].config.botToken;
+
+      const res = await post({ type: 'telegram', enabled: false, config: { botToken: '***Dsaw', chatId: '-100123' } });
+
+      expect(res.status).toBe(200);
+      const after = String(rows[0].config.botToken);
+      expect(after).toMatch(/^sec:/);
+      expect(after).not.toContain(BOT_TOKEN);
+      const { decryptSecret } = jest.requireActual('@/lib/gitlab/token');
+      expect(decryptSecret(after)).toBe(BOT_TOKEN);
+      expect(decryptSecret(String(sealedBefore))).toBe(BOT_TOKEN);
+    });
+
+    it('encrypts a legacy plain-text secret the next time the channel is saved', async () => {
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: '', channel: '#ci' } });
+
+      expect(res.status).toBe(200);
+      expect(String(rows.find((r) => r.type === 'slack')!.config.webhookUrl)).toMatch(/^sec:/);
+    });
+  });
 });
+
