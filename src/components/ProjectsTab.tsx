@@ -296,6 +296,7 @@ export default function ProjectsTab() {
     () => ({
       total: projects.length,
       private: projects.filter((p) => p.visibility === 'private').length,
+      internal: projects.filter((p) => p.visibility === 'internal').length,
       public: projects.filter((p) => p.visibility === 'public').length,
     }),
     [projects]
@@ -304,6 +305,7 @@ export default function ProjectsTab() {
   const statCards: Array<{ key: VisibilityFilter; label: string; value: number; icon: typeof Lock }> = [
     { key: 'all', label: 'Total', value: stats.total, icon: FolderGit2 },
     { key: 'public', label: 'Public', value: stats.public, icon: Globe },
+    { key: 'internal', label: 'Internal', value: stats.internal, icon: Eye },
     { key: 'private', label: 'Private', value: stats.private, icon: Lock },
   ];
 
@@ -314,7 +316,7 @@ export default function ProjectsTab() {
         <p className="mt-1 text-gl-text-subtle">All your GitLab projects</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         {statCards.map(({ key, label, value, icon: Icon }) => (
           <button
             key={key}

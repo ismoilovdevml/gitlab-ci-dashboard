@@ -53,16 +53,15 @@ services:
     environment:
       # Read by the healthcheck's redis-cli, so the password never appears in a process list.
       REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env (run scripts/generate-env.sh)}
+    # The password reaches redis-server as config on stdin (from the env above), so it
+    # never appears in a process list. `exec` keeps redis-server as the signalled process.
     command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --maxmemory
-      - 256mb
-      - --maxmemory-policy
-      - allkeys-lru
-      - --requirepass
-      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env (run scripts/generate-env.sh)}
+      - sh
+      - -c
+      - |
+        exec redis-server - --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru <<EOF
+        requirepass $$REDISCLI_AUTH
+        EOF
     volumes:
       - redis_data:/data
     # SECURITY: Only expose to internal network, not to host

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useShallow } from 'zustand/react/shallow';
 import { useDashboardStore } from '@/store/dashboard-store';
-import { withCsrf } from '@/lib/api/csrf-client';
+import { CSRF_HEADER, getCsrfToken, peekCsrfToken, withCsrf } from '@/lib/api/csrf-client';
 import { logger } from '@/lib/logger';
 import { loadStoredPreferences } from './useConfigLoader';
 
@@ -30,7 +30,9 @@ const serialize = (prefs: Preferences) => JSON.stringify(prefs);
  * Keeps the user's preferences in sync with the database: loads them once on
  * mount (shared with useConfigLoader), then saves every change after a short
  * debounce. A change made while a save is running is queued and saved as soon
- * as that save finishes; only the latest queued value is sent.
+ * as that save finishes; only the latest queued value is sent. A change still
+ * waiting for the debounce when the page is closed or reloaded is sent with a
+ * keepalive request, so the reloaded page does not load the old value back.
  */
 export function useUserPreferences() {
   const prefs = useDashboardStore(useShallow(selectPreferences));
@@ -49,6 +51,8 @@ export function useUserPreferences() {
       // we keep the local values); either way there is nothing to write back.
       lastSaved.current = serialize(selectPreferences(useDashboardStore.getState()));
       isLoaded.current = true;
+      // The page-hide save below must send synchronously, so have a CSRF token ready.
+      void getCsrfToken().catch(() => undefined);
     });
     return () => {
       active = false;
@@ -88,4 +92,27 @@ export function useUserPreferences() {
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timeoutId);
   }, [prefs, flush]);
+
+  // Closing or reloading the page inside the debounce window would otherwise
+  // drop the change, and the next load would restore the stored value.
+  useEffect(() => {
+    const onPageHide = () => {
+      if (!isLoaded.current) return;
+      const latest = selectPreferences(useDashboardStore.getState());
+      const key = serialize(latest);
+      if (key === lastSaved.current) return;
+      const token = peekCsrfToken();
+      if (!token) return;
+      lastSaved.current = key;
+      void fetch('/api/user/preferences', {
+        method: 'PUT',
+        keepalive: true,
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: token },
+        body: key,
+      }).catch(() => undefined);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
 }

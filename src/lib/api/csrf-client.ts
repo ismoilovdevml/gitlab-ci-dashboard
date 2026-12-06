@@ -50,6 +50,14 @@ export async function getCsrfToken(forceRefresh = false): Promise<string> {
 }
 
 /**
+ * The cached token if it is still fresh, without fetching. For requests that
+ * must be sent synchronously, such as a keepalive save while the page unloads.
+ */
+export function peekCsrfToken(): string | null {
+  return cached && cached.expiresAt > Date.now() ? cached.token : null;
+}
+
+/**
  * Drops the cached token and detaches any in-flight fetch; call when the
  * session changes (logout, new login).
  */

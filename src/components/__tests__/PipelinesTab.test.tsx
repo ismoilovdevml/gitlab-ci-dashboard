@@ -14,9 +14,14 @@ jest.mock('recharts', () => ({
 
 const mockGetProjects = jest.fn();
 const mockGetPipelinePage = jest.fn<Promise<PipelinePage>, [number, PipelinePageOptions]>();
+const mockGetPipelineDurations = jest.fn<Promise<number[]>, [number, Pipeline[]]>();
 jest.mock('@/lib/gitlab-api', () => ({
   getGitLabAPIAsync: jest.fn(() =>
-    Promise.resolve({ getProjects: mockGetProjects, getPipelinePage: mockGetPipelinePage })
+    Promise.resolve({
+      getProjects: mockGetProjects,
+      getPipelinePage: mockGetPipelinePage,
+      getPipelineDurations: mockGetPipelineDurations,
+    })
   ),
 }));
 
@@ -73,6 +78,7 @@ describe('PipelinesTab', () => {
     mockGetPipelinePage.mockImplementation((projectId, options) =>
       Promise.resolve(threePages(projectId, options))
     );
+    mockGetPipelineDurations.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -286,6 +292,25 @@ describe('PipelinesTab', () => {
       expect(screen.getByText('Total Runs')).toBeInTheDocument();
       expect(screen.getAllByText('Success Rate').length).toBeGreaterThan(0);
       expect(screen.queryByText(/\(this page\)/)).not.toBeInTheDocument();
+    });
+
+    it('averages the durations read from the finished pipelines', async () => {
+      const pipelines = [makePipeline({ id: 11, status: 'success' }), makePipeline({ id: 12, status: 'failed' })];
+      mockGetPipelinePage.mockResolvedValue(page(pipelines));
+      mockGetPipelineDurations.mockResolvedValue([60, 120]);
+      await renderLoaded();
+      await flush();
+
+      expect(mockGetPipelineDurations).toHaveBeenCalledWith(1, pipelines);
+      expect(screen.getByText('1m 30s')).toBeInTheDocument();
+    });
+
+    it('shows a dash when no duration is known', async () => {
+      mockGetPipelinePage.mockResolvedValue(page([makePipeline({ id: 11, status: 'running', duration: null })]));
+      await renderLoaded();
+      await flush();
+
+      expect(screen.getByText('Avg Duration').closest('div')?.parentElement?.textContent).toContain('—');
     });
   });
 });

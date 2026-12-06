@@ -88,6 +88,22 @@ describe('ProjectsTab', () => {
     expect(mockApi.getProjectRefCounts).toHaveBeenCalledWith(2);
   });
 
+  it('counts internal projects in their own card and filters by it', async () => {
+    mockApi.getProjects.mockResolvedValue([
+      makeProject({ id: 1, name: 'web', visibility: 'public' }),
+      makeProject({ id: 2, name: 'api', visibility: 'private' }),
+      makeProject({ id: 3, name: 'infra', visibility: 'internal' }),
+    ]);
+    render(<ProjectsTab />);
+    await screen.findByText('infra');
+
+    const card = screen.getByRole('button', { name: /Internal/ });
+    expect(card).toHaveTextContent('1');
+    fireEvent.click(card);
+    expect(screen.getByText('infra')).toBeInTheDocument();
+    expect(screen.queryByText('web')).not.toBeInTheDocument();
+  });
+
   it('loads projects into the store once on mount', async () => {
     render(<ProjectsTab />);
 

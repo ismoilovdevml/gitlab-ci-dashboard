@@ -8,7 +8,13 @@ import {
 } from '@/lib/gitlab/credentials';
 import { GitLabUrlError, isSameOrigin, resolveRedirectUrl } from '@/lib/gitlab/url';
 import { logger } from '@/lib/logger';
-import { allowPrivateArtifactRedirects, assertPublicUrl, UnsafeTargetError } from '@/lib/net/ssrf';
+import type { Dispatcher } from 'undici';
+import {
+  allowPrivateArtifactRedirects,
+  assertPublicUrl,
+  publicOnlyDispatcher,
+  UnsafeTargetError,
+} from '@/lib/net/ssrf';
 
 const MAX_REDIRECTS = 3;
 /** Time allowed for GitLab (or object storage) to start answering. The body streams without a limit. */
@@ -25,16 +31,27 @@ async function assertRedirectAllowed(url: string, baseUrl: string): Promise<void
   await assertPublicUrl(url);
 }
 
-/** Fetch one hop without following redirects; the timeout covers the response headers only. */
-async function fetchHop(url: string, headers: Record<string, string>, clientSignal: AbortSignal): Promise<Response> {
+/**
+ * Fetch one hop without following redirects; the timeout covers the response
+ * headers only. Hops that left the GitLab origin connect only to public
+ * addresses (re-checked at connect time against DNS rebinding).
+ */
+async function fetchHop(
+  url: string,
+  headers: Record<string, string>,
+  clientSignal: AbortSignal,
+  publicOnly: boolean
+): Promise<Response> {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new Error('GitLab did not respond in time')), RESPONSE_TIMEOUT_MS);
   try {
-    return await fetch(url, {
+    const init: RequestInit & { dispatcher?: Dispatcher } = {
       headers,
       redirect: 'manual',
       signal: AbortSignal.any([timeout.signal, clientSignal]),
-    });
+    };
+    if (publicOnly) init.dispatcher = publicOnlyDispatcher();
+    return await fetch(url, init);
   } finally {
     clearTimeout(timer);
   }
@@ -89,10 +106,12 @@ export async function GET(request: NextRequest): Promise<Response> {
     for (let hop = 0; ; hop++) {
       if (hop > 0) await assertRedirectAllowed(url, baseUrl);
 
+      const onGitLab = isSameOrigin(url, baseUrl);
       const upstream = await fetchHop(
         url,
-        isSameOrigin(url, baseUrl) ? gitLabAuthHeaders(credentials) : {},
-        request.signal
+        onGitLab ? gitLabAuthHeaders(credentials) : {},
+        request.signal,
+        !onGitLab && !allowPrivateArtifactRedirects()
       );
 
       if (upstream.status >= 300 && upstream.status < 400) {

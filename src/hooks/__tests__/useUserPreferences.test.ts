@@ -9,6 +9,9 @@ jest.mock('@/lib/logger', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('@/lib/api/csrf-client', () => ({
+  CSRF_HEADER: 'x-csrf-token',
+  getCsrfToken: () => Promise.resolve('csrf-test'),
+  peekCsrfToken: () => 'csrf-test',
   withCsrf: <T,>(request: (headers: Record<string, string>) => Promise<T>) =>
     request({ 'x-csrf-token': 'csrf-test' }),
 }));
@@ -122,5 +125,46 @@ describe('useUserPreferences', () => {
       autoRefresh: false,
       refreshInterval: 30000,
     });
+  });
+
+  it('sends a change still inside the debounce with a keepalive request when the page is hidden', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    const originalFetch = global.fetch;
+    global.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      renderHook(() => useUserPreferences());
+      await flushPromises();
+
+      act(() => useDashboardStore.getState().setTheme('light'));
+      await advance(200);
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/user/preferences');
+      expect(init).toMatchObject({ method: 'PUT', keepalive: true });
+      expect(init.headers).toMatchObject({ 'x-csrf-token': 'csrf-test' });
+      expect(JSON.parse(init.body)).toEqual({ ...DB_PREFS, theme: 'light' });
+
+      // Nothing is sent twice: the debounced save sees the value as saved.
+      await advance(1000);
+      expect(mockPut).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('sends nothing on page hide when everything is saved', async () => {
+    const fetchMock = jest.fn();
+    const originalFetch = global.fetch;
+    global.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      renderHook(() => useUserPreferences());
+      await flushPromises();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

@@ -8,8 +8,9 @@ export async function POST(request: NextRequest) {
   const csrfError = requireCsrf(request);
   if (csrfError) return csrfError;
 
-  // The cookie is cleared in every outcome, with the same attributes it was
-  // set with, so a failed logout cannot leave the browser in a redirect loop.
+  // Past the CSRF check (which stops other sites from logging users out), the
+  // cookie is cleared whether or not the session delete succeeds, with the same
+  // attributes it was set with, so a failed logout cannot cause a redirect loop.
   let response: NextResponse;
   try {
     const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
