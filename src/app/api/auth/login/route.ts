@@ -5,7 +5,7 @@ import { errorResponse } from '@/lib/api-handler';
 import { loginSchema } from '@/lib/validation';
 import { logger, logSecurityEvent, logError } from '@/lib/logger';
 import { generateCSRFToken } from '@/lib/csrf';
-import { rateLimit } from '@/lib/rate-limit';
+import { getClientIp, rateLimit } from '@/lib/rate-limit';
 import { sessionCookie } from '@/lib/auth/cookie';
 
 /**
@@ -17,28 +17,9 @@ const DUMMY_PASSWORD_HASH = '$2b$10$5DtXELj/QoWbVWwsSTbhxuwnSEuWp8ilDIBKneCuJM.4
 
 const INVALID_CREDENTIALS = 'Invalid username or password';
 
-/**
- * Get client IP from request
- */
-function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  const realIp = request.headers.get('x-real-ip');
-
-  if (forwarded) {
-    const firstIp = forwarded.split(',')[0];
-    return firstIp ? firstIp.trim() : 'unknown';
-  }
-
-  if (realIp) {
-    return realIp;
-  }
-
-  return 'unknown';
-}
-
 async function loginHandler(request: NextRequest): Promise<NextResponse> {
   const body = await request.json();
-  const ip = getClientIp(request);
+  const ip = getClientIp(request.headers);
   const userAgent = request.headers.get('user-agent') || 'unknown';
 
   // Validate input with Zod
@@ -132,7 +113,7 @@ async function loginHandler(request: NextRequest): Promise<NextResponse> {
 
 // Wrap with security features manually for Next.js 15 compatibility
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const ip = getClientIp(request);
+  const ip = getClientIp(request.headers);
   const identifier = `${ip}:/api/auth/login`;
 
   // Rate limiting

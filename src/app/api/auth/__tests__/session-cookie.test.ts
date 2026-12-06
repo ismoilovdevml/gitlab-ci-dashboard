@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 import { csrfRequest, TEST_SESSION_SECRET, TEST_SESSION_TOKEN } from '@/lib/testing/csrf';
 import { POST as LOGIN } from '../login/route';
 import { POST as LOGOUT } from '../logout/route';
+import { getClientIp, rateLimit } from '@/lib/rate-limit';
 
 const mockPrisma = {
   user: { findUnique: jest.fn(), update: jest.fn() },
@@ -31,6 +32,7 @@ jest.mock('@/lib/auth', () => ({
 
 jest.mock('@/lib/rate-limit', () => ({
   rateLimit: jest.fn().mockResolvedValue({ success: true, remaining: 4, reset: Date.now() }),
+  getClientIp: jest.fn(() => '127.0.0.1'),
 }));
 
 jest.mock('next/headers', () => ({
@@ -75,6 +77,14 @@ describe('session cookie', () => {
     expect(res.headers.get('set-cookie')).toBe(
       'gitlab_dashboard_session=new-session-token; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax'
     );
+  });
+
+  it('rate limits by the client IP from the shared proxy-aware helper', async () => {
+    const req = loginRequest('http://localhost/api/auth/login', { 'x-forwarded-for': '6.6.6.6, 10.0.0.1' });
+    await LOGIN(req);
+
+    expect(getClientIp).toHaveBeenCalledWith(req.headers);
+    expect(rateLimit).toHaveBeenCalledWith('127.0.0.1:/api/auth/login', { limit: 5, window: 60 });
   });
 
   it('marks the login cookie Secure behind an HTTPS proxy', async () => {
