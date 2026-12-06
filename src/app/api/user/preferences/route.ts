@@ -3,30 +3,25 @@ import { prisma } from '@/lib/db/prisma';
 import { cookies } from 'next/headers';
 import { requireCsrf } from '@/lib/csrf';
 import { logger } from '@/lib/logger';
+import { SESSION_COOKIE_NAME } from '@/lib/auth/cookie';
+import { validateSessionToken } from '@/lib/auth/session';
+import { formatValidationError, userPreferencesUpdateSchema } from '@/lib/validation';
 
-const SESSION_COOKIE_NAME = 'gitlab_dashboard_session';
+/** Session of the caller: expired sessions and disabled users are rejected. */
+async function currentSession() {
+  const cookieStore = await cookies();
+  return validateSessionToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
+}
 
 // GET /api/user/preferences - Get user preferences
 export async function GET() {
   try {
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-
-    if (!sessionToken) {
+    const session = await currentSession();
+    if (!session) {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
     }
 
-    // Find session and user
-    const session = await prisma.session.findUnique({
-      where: { token: sessionToken },
-      include: { user: true },
-    });
-
-    if (!session || session.expiresAt < new Date()) {
-      return NextResponse.json({ error: 'Session expired' }, { status: 401 });
-    }
-
-    const user = session.user;
+    const { user } = session;
 
     // Return user preferences (excluding activeTab to prevent redirect issues)
     return NextResponse.json({
@@ -51,42 +46,24 @@ export async function PUT(request: NextRequest) {
     const csrfError = requireCsrf(request);
     if (csrfError) return csrfError;
 
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-
-    if (!sessionToken) {
+    const session = await currentSession();
+    if (!session) {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
     }
 
-    // Find session
-    const session = await prisma.session.findUnique({
-      where: { token: sessionToken },
-    });
-
-    if (!session || session.expiresAt < new Date()) {
-      return NextResponse.json({ error: 'Session expired' }, { status: 401 });
+    const body: unknown = await request.json().catch(() => null);
+    const parsed = userPreferencesUpdateSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid preferences', details: formatValidationError(parsed.error) },
+        { status: 400 }
+      );
     }
 
-    const body = await request.json();
-    const {
-      theme,
-      autoRefresh,
-      refreshInterval,
-      notifyPipelineFailures,
-      notifyPipelineSuccess,
-    } = body;
-
-    // Update user preferences (EXCLUDING activeTab to prevent infinite redirect)
+    // Only known preference fields are written (never activeTab: it caused redirect loops).
     const updatedUser = await prisma.user.update({
-      where: { id: session.userId },
-      data: {
-        ...(theme !== undefined && { theme }),
-        ...(autoRefresh !== undefined && { autoRefresh }),
-        ...(refreshInterval !== undefined && { refreshInterval }),
-        ...(notifyPipelineFailures !== undefined && { notifyPipelineFailures }),
-        ...(notifyPipelineSuccess !== undefined && { notifyPipelineSuccess }),
-        lastActivityAt: new Date(),
-      },
+      where: { id: session.user.id },
+      data: parsed.data,
     });
 
     return NextResponse.json({
