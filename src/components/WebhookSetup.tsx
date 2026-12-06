@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Webhook,
   Copy,
@@ -51,11 +51,19 @@ async function loadWebhookSetup(): Promise<LoadState> {
 }
 
 export default function WebhookSetup() {
-  const { theme, card, textPrimary, textSecondary } = useTheme();
-  const { addNotification } = useDashboardStore();
+  const { textPrimary, textSecondary, btnSecondary, inputFocus } = useTheme();
+  const addNotification = useDashboardStore((s) => s.addNotification);
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState<CopyField | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -80,7 +88,8 @@ export default function WebhookSetup() {
           message: `${label} copied to clipboard`,
           timestamp: Date.now(),
         });
-        setTimeout(() => setCopied((current) => (current === field ? null : current)), 2000);
+        if (copiedTimer.current) clearTimeout(copiedTimer.current);
+        copiedTimer.current = setTimeout(() => setCopied((current) => (current === field ? null : current)), 2000);
       } catch {
         addNotification({
           id: Date.now().toString(),
@@ -94,25 +103,23 @@ export default function WebhookSetup() {
     [addNotification]
   );
 
-  const fieldClass = `flex-1 min-w-0 px-3 py-2 border rounded-lg font-mono text-sm ${
-    theme === 'dark'
-      ? 'bg-gray-800 border-gray-700 text-gray-300'
-      : 'bg-gray-50 border-gray-300 text-gray-700'
-  }`;
-  const stepBadge = `shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
-    theme === 'dark' ? 'bg-orange-500/20 text-orange-500' : 'bg-orange-100 text-orange-600'
-  }`;
+  const fieldClass = `h-8 min-w-0 flex-1 rounded-md border border-gl-border-strong bg-gl-subtle px-3 font-mono text-sm text-gl-text ${inputFocus}`;
+  const stepBadge =
+    'tabular flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-gl-border bg-gl-subtle text-xs font-semibold text-gl-text-subtle';
+  const buttonClass = `inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium ${btnSecondary} ${inputFocus}`;
 
   const copyButton = (field: CopyField, value: string, label: string) => (
     <button
       type="button"
       onClick={() => copy(field, value)}
       aria-label={`Copy ${label}`}
-      className={`px-4 py-2 rounded-lg transition-colors flex items-center gap-2 ${
-        copied === field ? 'bg-green-500 text-white' : 'bg-orange-500 text-white hover:bg-orange-600'
-      }`}
+      className={buttonClass}
     >
-      {copied === field ? <CheckCircle className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+      {copied === field ? (
+        <CheckCircle className="h-4 w-4 text-gl-success" aria-hidden />
+      ) : (
+        <Copy className="h-4 w-4" aria-hidden />
+      )}
       {copied === field ? 'Copied' : 'Copy'}
     </button>
   );
@@ -127,13 +134,11 @@ export default function WebhookSetup() {
   ];
 
   return (
-    <div className={`${card} p-6 space-y-6`}>
+    <div className="space-y-6 rounded-lg border border-gl-border bg-gl-card p-4 sm:p-6">
       <div className="flex items-center gap-3">
-        <div className="p-2 bg-orange-500/20 rounded-lg">
-          <Webhook className="w-6 h-6 text-orange-500" />
-        </div>
+        <Webhook className="h-5 w-5 shrink-0 text-gl-text-subtle" aria-hidden />
         <div>
-          <h3 className={`text-lg font-semibold ${textPrimary}`}>GitLab Webhook Setup</h3>
+          <h3 className={`text-base font-semibold ${textPrimary}`}>GitLab Webhook Setup</h3>
           <p className={`text-sm ${textSecondary}`}>
             Instant pipeline and job alerts pushed by GitLab, no polling
           </p>
@@ -142,7 +147,7 @@ export default function WebhookSetup() {
 
       {state.status === 'loading' && (
         <div className={`flex items-center gap-2 text-sm ${textSecondary}`} role="status">
-          <Loader2 className="w-4 h-4 animate-spin" />
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
           Loading webhook settings…
         </div>
       )}
@@ -150,11 +155,9 @@ export default function WebhookSetup() {
       {state.status === 'error' && (
         <div
           role="alert"
-          className={`p-4 rounded-lg flex items-start gap-3 ${
-            theme === 'dark' ? 'bg-yellow-500/10 border border-yellow-500/20' : 'bg-yellow-50 border border-yellow-200'
-          }`}
+          className="flex items-start gap-3 rounded-lg border border-gl-warning/30 bg-gl-warning-bg px-4 py-3"
         >
-          <AlertCircle className="w-5 h-5 text-yellow-500 mt-0.5 shrink-0" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-gl-warning" aria-hidden />
           <p className={`text-sm ${textPrimary}`}>{state.message}</p>
         </div>
       )}
@@ -168,7 +171,7 @@ export default function WebhookSetup() {
           )}
 
           <div className="space-y-2">
-            <label htmlFor="webhook-url" className={`block font-medium ${textPrimary}`}>
+            <label htmlFor="webhook-url" className={`block text-sm font-semibold ${textPrimary}`}>
               Webhook URL
             </label>
             <div className="flex gap-2">
@@ -178,7 +181,7 @@ export default function WebhookSetup() {
           </div>
 
           <div className="space-y-2">
-            <label htmlFor="webhook-secret" className={`block font-medium ${textPrimary}`}>
+            <label htmlFor="webhook-secret" className={`block text-sm font-semibold ${textPrimary}`}>
               Secret token
             </label>
             <div className="flex gap-2">
@@ -196,13 +199,9 @@ export default function WebhookSetup() {
                 onClick={() => setRevealed((r) => !r)}
                 aria-label={revealed ? 'Hide secret' : 'Reveal secret'}
                 aria-pressed={revealed}
-                className={`px-3 py-2 rounded-lg border transition-colors ${
-                  theme === 'dark'
-                    ? 'border-gray-700 text-gray-300 hover:bg-gray-800'
-                    : 'border-gray-300 text-gray-700 hover:bg-gray-100'
-                }`}
+                className={buttonClass}
               >
-                {revealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {revealed ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
               </button>
               {copyButton('secret', data.secret, 'secret token')}
             </div>
@@ -212,7 +211,7 @@ export default function WebhookSetup() {
           </div>
 
           <div className="space-y-4">
-            <h4 className={`font-medium ${textPrimary}`}>Setup steps</h4>
+            <h4 className={`text-sm font-semibold ${textPrimary}`}>Setup steps</h4>
             <ol className={`space-y-3 text-sm ${textSecondary}`}>
               {steps.map((step, i) => (
                 <li key={step.title} className="flex gap-3">
@@ -227,15 +226,11 @@ export default function WebhookSetup() {
           </div>
 
           {/localhost|127\.0\.0\.1/.test(data.url) && (
-            <div
-              className={`p-4 rounded-lg ${
-                theme === 'dark' ? 'bg-yellow-500/10 border border-yellow-500/20' : 'bg-yellow-50 border border-yellow-200'
-              }`}
-            >
+            <div className="rounded-lg border border-gl-warning/30 bg-gl-warning-bg px-4 py-3">
               <div className="flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-yellow-500 mt-0.5 shrink-0" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-gl-warning" aria-hidden />
                 <div>
-                  <p className={`font-medium ${textPrimary} mb-1`}>Local development</p>
+                  <p className={`font-semibold ${textPrimary} mb-1`}>Local development</p>
                   <p className={`text-sm ${textSecondary}`}>
                     GitLab cannot reach <code>localhost</code>. Expose the dashboard with a tunnel
                     (ngrok, Cloudflare Tunnel) or use a publicly reachable deployment.
@@ -247,14 +242,14 @@ export default function WebhookSetup() {
         </>
       )}
 
-      <div className="pt-4 border-t border-gray-700">
+      <div className="border-t border-gl-border pt-4">
         <a
           href="https://docs.gitlab.com/ee/user/project/integrations/webhooks.html"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-sm text-orange-500 hover:text-orange-400 flex items-center gap-2"
+          className="inline-flex items-center gap-2 text-sm text-gl-link hover:underline"
         >
-          <ExternalLink className="w-4 h-4" />
+          <ExternalLink className="h-4 w-4" aria-hidden />
           GitLab Webhook Documentation
         </a>
       </div>

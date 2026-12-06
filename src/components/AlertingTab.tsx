@@ -106,8 +106,8 @@ function errorText(error: unknown, fallback: string): string {
 }
 
 export default function AlertingTab() {
-  const { card, textPrimary, textSecondary, input } = useTheme();
-  const { addNotification } = useDashboardStore();
+  const { textPrimary, textSecondary, input, inputFocus, btnPrimary, btnSecondary } = useTheme();
+  const addNotification = useDashboardStore((s) => s.addNotification);
   const { notifyError, notifySuccess } = useNotifications();
 
   const [activeTab, setActiveTab] = useState<'webhook' | 'channels' | 'history'>('webhook');
@@ -218,7 +218,14 @@ export default function AlertingTab() {
     return hint ? `Saved (${hint}) - leave blank to keep` : example;
   };
 
-  const inputClass = `w-full px-3 py-2 border rounded-lg transition-colors ${input} focus:outline-hidden focus:ring-2 focus:ring-orange-500/50 focus:border-orange-500 disabled:opacity-60 disabled:cursor-not-allowed`;
+  const inputClass = `h-8 w-full rounded-md border px-3 text-sm ${input} ${inputFocus} disabled:cursor-not-allowed disabled:opacity-60`;
+  const labelClass = `mb-1 block text-sm font-semibold ${textPrimary}`;
+  const tabClass = (tab: typeof activeTab) =>
+    `-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm ${
+      activeTab === tab
+        ? 'border-gl-blue font-semibold text-gl-text'
+        : 'border-transparent text-gl-text-subtle hover:border-gl-border-strong hover:text-gl-text'
+    }`;
 
   const getChannelIcon = (channel: AlertChannel, size: 'sm' | 'md' = 'md') => {
     const sizeClass = size === 'sm' ? 'w-4 h-4' : 'w-6 h-6';
@@ -231,66 +238,50 @@ export default function AlertingTab() {
     }
   };
 
-  const getChannelColor = (channel: AlertChannel) => {
-    switch (channel) {
-      case 'telegram': return 'bg-blue-500';
-      case 'slack': return 'bg-purple-500';
-      case 'discord': return 'bg-indigo-500';
-      case 'email': return 'bg-red-500';
-      case 'webhook': return 'bg-green-500';
-    }
-  };
-
   const enabledChannelsCount = Object.values(channelConfig).filter(c => c.enabled).length;
 
   return (
-    <div className="lg:p-6 space-y-6">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className={`text-2xl font-bold ${textPrimary} flex items-center gap-2`}>
-            <Bell className="w-7 h-7" />
+          <h1 className={`text-2xl font-semibold ${textPrimary} flex items-center gap-2`}>
+            <Bell className="h-6 w-6 text-gl-text-subtle" aria-hidden />
             Alerting & Notifications
           </h1>
           <p className={`mt-1 ${textSecondary}`}>
-            Configure multi-channel alerts for pipeline events • {enabledChannelsCount} channels enabled
+            Configure multi-channel alerts for pipeline events · <span className="tabular">{enabledChannelsCount}</span> channels enabled
           </p>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-gray-700 overflow-x-auto">
+      <div className="flex overflow-x-auto border-b border-gl-border">
         <button
+          type="button"
           onClick={() => setActiveTab('webhook')}
-          className={`shrink-0 whitespace-nowrap px-4 py-2 font-medium transition-colors ${
-            activeTab === 'webhook'
-              ? 'border-b-2 border-orange-500 text-orange-500'
-              : `${textSecondary} hover:text-gray-300`
-          }`}
+          aria-current={activeTab === 'webhook' ? 'page' : undefined}
+          className={tabClass('webhook')}
         >
-          <Webhook className="w-4 h-4 inline mr-2" />
-          Webhook Setup ⚡
+          <Webhook className="mr-2 inline h-4 w-4" aria-hidden />
+          Webhook Setup
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('channels')}
-          className={`shrink-0 whitespace-nowrap px-4 py-2 font-medium transition-colors ${
-            activeTab === 'channels'
-              ? 'border-b-2 border-orange-500 text-orange-500'
-              : `${textSecondary} hover:text-gray-300`
-          }`}
+          aria-current={activeTab === 'channels' ? 'page' : undefined}
+          className={tabClass('channels')}
         >
-          <Settings className="w-4 h-4 inline mr-2" />
+          <Settings className="mr-2 inline h-4 w-4" aria-hidden />
           Channels ({enabledChannelsCount})
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('history')}
-          className={`shrink-0 whitespace-nowrap px-4 py-2 font-medium transition-colors ${
-            activeTab === 'history'
-              ? 'border-b-2 border-orange-500 text-orange-500'
-              : `${textSecondary} hover:text-gray-300`
-          }`}
+          aria-current={activeTab === 'history' ? 'page' : undefined}
+          className={tabClass('history')}
         >
-          <History className="w-4 h-4 inline mr-2" />
+          <History className="mr-2 inline h-4 w-4" aria-hidden />
           History
         </button>
       </div>
@@ -302,24 +293,24 @@ export default function AlertingTab() {
       {activeTab === 'channels' && (
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* Channel Selector */}
-          <div className="space-y-2">
+          <div className="divide-y divide-gl-border self-start overflow-hidden rounded-lg border border-gl-border bg-gl-card">
             {CHANNELS.map((channel) => (
               <button
+                type="button"
                 key={channel}
                 onClick={() => setActiveChannel(channel)}
-                className={`w-full p-4 rounded-lg text-left transition-all ${
+                aria-current={activeChannel === channel ? 'true' : undefined}
+                className={`flex w-full items-center gap-3 px-4 py-3 text-left ${
                   activeChannel === channel
-                    ? `${getChannelColor(channel)} text-white`
-                    : `${card} ${textSecondary} hover:bg-gray-700`
+                    ? 'bg-gl-selected shadow-[inset_2px_0_0_var(--color-gl-blue)]'
+                    : 'hover:bg-gl-hover'
                 }`}
               >
-                <div className="flex items-center gap-3">
-                  {getChannelIcon(channel)}
-                  <div className="flex-1">
-                    <div className="font-medium capitalize">{channel}</div>
-                    <div className="text-xs opacity-75">
-                      {channelConfig[channel].enabled ? '✓ Enabled' : 'Disabled'}
-                    </div>
+                <span className="text-gl-text-subtle">{getChannelIcon(channel, 'sm')}</span>
+                <div className="flex-1">
+                  <div className="font-semibold capitalize text-gl-text">{channel}</div>
+                  <div className={`text-xs ${channelConfig[channel].enabled ? 'text-gl-success' : 'text-gl-text-subtle'}`}>
+                    {channelConfig[channel].enabled ? 'Enabled' : 'Disabled'}
                   </div>
                 </div>
               </button>
@@ -328,9 +319,9 @@ export default function AlertingTab() {
 
           {/* Channel Configuration */}
           <div className="lg:col-span-3">
-            <div className={`${card} p-6 space-y-6`}>
+            <div className="space-y-6 rounded-lg border border-gl-border bg-gl-card p-4 sm:p-6">
               <div className="flex items-center justify-between">
-                <h3 className={`text-lg font-semibold ${textPrimary} capitalize flex items-center gap-2`}>
+                <h3 className={`text-base font-semibold ${textPrimary} capitalize flex items-center gap-2`}>
                   {getChannelIcon(activeChannel, 'sm')}
                   {activeChannel} Configuration
                 </h3>
@@ -341,8 +332,8 @@ export default function AlertingTab() {
                   aria-label={`Enable ${activeChannel} alerts`}
                   onClick={toggleChannel}
                   disabled={!canManage}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                    channelConfig[activeChannel].enabled ? 'bg-orange-500' : 'bg-gray-600'
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+                    channelConfig[activeChannel].enabled ? 'bg-gl-blue' : 'bg-gl-border-strong'
                   }`}
                 >
                   <span
@@ -355,7 +346,7 @@ export default function AlertingTab() {
 
               {!canManage && (
                 <p role="note" className={`text-sm ${textSecondary} flex items-center gap-2`}>
-                  <Lock className="w-4 h-4" />
+                  <Lock className="h-4 w-4" aria-hidden />
                   Only organization owners and admins can change alert channels.
                 </p>
               )}
@@ -364,7 +355,7 @@ export default function AlertingTab() {
               {activeChannel === 'telegram' && (
                 <div className="space-y-4">
                   <div>
-                    <label htmlFor="telegram-bot-token" className={`block font-medium ${textPrimary} mb-2`}>Bot Token</label>
+                    <label htmlFor="telegram-bot-token" className={labelClass}>Bot Token</label>
                     <input
                       id="telegram-bot-token"
                       type="password"
@@ -378,7 +369,7 @@ export default function AlertingTab() {
                     <p className={`text-sm ${textSecondary} mt-1`}>Get from @BotFather</p>
                   </div>
                   <div>
-                    <label htmlFor="telegram-chat-id" className={`block font-medium ${textPrimary} mb-2`}>Chat ID</label>
+                    <label htmlFor="telegram-chat-id" className={labelClass}>Chat ID</label>
                     <input
                       id="telegram-chat-id"
                       type="text"
@@ -397,7 +388,7 @@ export default function AlertingTab() {
               {activeChannel === 'slack' && (
                 <div className="space-y-4">
                   <div>
-                    <label htmlFor="slack-webhook-url" className={`block font-medium ${textPrimary} mb-2`}>Webhook URL</label>
+                    <label htmlFor="slack-webhook-url" className={labelClass}>Webhook URL</label>
                     <input
                       id="slack-webhook-url"
                       type="password"
@@ -410,7 +401,7 @@ export default function AlertingTab() {
                     />
                   </div>
                   <div>
-                    <label htmlFor="slack-channel" className={`block font-medium ${textPrimary} mb-2`}>Channel</label>
+                    <label htmlFor="slack-channel" className={labelClass}>Channel</label>
                     <input
                       id="slack-channel"
                       type="text"
@@ -428,7 +419,7 @@ export default function AlertingTab() {
               {activeChannel === 'discord' && (
                 <div className="space-y-4">
                   <div>
-                    <label htmlFor="discord-webhook-url" className={`block font-medium ${textPrimary} mb-2`}>Webhook URL</label>
+                    <label htmlFor="discord-webhook-url" className={labelClass}>Webhook URL</label>
                     <input
                       id="discord-webhook-url"
                       type="password"
@@ -448,7 +439,7 @@ export default function AlertingTab() {
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label htmlFor="email-smtp-host" className={`block font-medium ${textPrimary} mb-2`}>SMTP Host</label>
+                      <label htmlFor="email-smtp-host" className={labelClass}>SMTP Host</label>
                       <input
                         id="email-smtp-host"
                         type="text"
@@ -460,7 +451,7 @@ export default function AlertingTab() {
                       />
                     </div>
                     <div>
-                      <label htmlFor="email-smtp-port" className={`block font-medium ${textPrimary} mb-2`}>SMTP Port</label>
+                      <label htmlFor="email-smtp-port" className={labelClass}>SMTP Port</label>
                       <input
                         id="email-smtp-port"
                         type="text"
@@ -475,7 +466,7 @@ export default function AlertingTab() {
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label htmlFor="email-username" className={`block font-medium ${textPrimary} mb-2`}>Username</label>
+                      <label htmlFor="email-username" className={labelClass}>Username</label>
                       <input
                         id="email-username"
                         type="text"
@@ -488,7 +479,7 @@ export default function AlertingTab() {
                       />
                     </div>
                     <div>
-                      <label htmlFor="email-password" className={`block font-medium ${textPrimary} mb-2`}>Password</label>
+                      <label htmlFor="email-password" className={labelClass}>Password</label>
                       <input
                         id="email-password"
                         type="password"
@@ -505,7 +496,7 @@ export default function AlertingTab() {
                     Changing the SMTP host or port requires entering the credentials again.
                   </p>
                   <div>
-                    <label htmlFor="email-from" className={`block font-medium ${textPrimary} mb-2`}>From Email</label>
+                    <label htmlFor="email-from" className={labelClass}>From Email</label>
                     <input
                       id="email-from"
                       type="email"
@@ -517,7 +508,7 @@ export default function AlertingTab() {
                     />
                   </div>
                   <div>
-                    <label htmlFor="email-to" className={`block font-medium ${textPrimary} mb-2`}>To Email</label>
+                    <label htmlFor="email-to" className={labelClass}>To Email</label>
                     <input
                       id="email-to"
                       type="email"
@@ -539,7 +530,7 @@ export default function AlertingTab() {
               {activeChannel === 'webhook' && (
                 <div className="space-y-4">
                   <div>
-                    <label htmlFor="webhook-url" className={`block font-medium ${textPrimary} mb-2`}>Webhook URL</label>
+                    <label htmlFor="webhook-url" className={labelClass}>Webhook URL</label>
                     <input
                       id="webhook-url"
                       type="password"
@@ -564,9 +555,9 @@ export default function AlertingTab() {
                     <button
                       type="button"
                       onClick={saveChannelConfig}
-                      className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-500"
+                      className={`inline-flex h-8 items-center gap-2 rounded-md px-3 text-sm font-medium ${btnPrimary} ${inputFocus}`}
                     >
-                      <Check className="w-4 h-4" />
+                      <Check className="h-4 w-4" aria-hidden />
                       Save Configuration
                     </button>
                   )}
@@ -576,9 +567,9 @@ export default function AlertingTab() {
                       onClick={sendTestMessage}
                       disabled={!savedSnapshot || hasUnsavedChanges || testing}
                       aria-describedby="channel-test-hint"
-                      className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+                      className={`inline-flex h-8 items-center gap-2 rounded-md px-3 text-sm font-medium ${btnSecondary} ${inputFocus} disabled:cursor-not-allowed disabled:opacity-50`}
                     >
-                      <TestTube className="w-4 h-4" />
+                      <TestTube className="h-4 w-4" aria-hidden />
                       {testing ? 'Sending...' : 'Send Test Message'}
                     </button>
                   )}
