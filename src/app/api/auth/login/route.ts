@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { stringifySetCookie } from 'cookie';
 import prisma from '@/lib/db/prisma';
 import { verifyPassword, createSession } from '@/lib/auth';
 import { errorResponse } from '@/lib/api-handler';
@@ -7,8 +6,16 @@ import { loginSchema } from '@/lib/validation';
 import { logger, logSecurityEvent, logError } from '@/lib/logger';
 import { generateCSRFToken } from '@/lib/csrf';
 import { rateLimit } from '@/lib/rate-limit';
+import { sessionCookie } from '@/lib/auth/cookie';
 
-const SESSION_COOKIE_NAME = 'gitlab_dashboard_session';
+/**
+ * bcrypt hash (cost 10, same as hashPassword) of a random value nobody knows.
+ * Unknown usernames are checked against it so they take as long as a wrong
+ * password and the response time does not reveal which usernames exist.
+ */
+const DUMMY_PASSWORD_HASH = '$2b$10$5DtXELj/QoWbVWwsSTbhxuwnSEuWp8ilDIBKneCuJM.4ZbtzJ/QbG';
+
+const INVALID_CREDENTIALS = 'Invalid username or password';
 
 /**
  * Get client IP from request
@@ -53,19 +60,23 @@ async function loginHandler(request: NextRequest): Promise<NextResponse> {
     where: { username },
   });
 
-  if (!user) {
-    // Log failed attempt
-    logSecurityEvent('Login failed - user not found', {
+  // Always run bcrypt, against a dummy hash for unknown users, so the response
+  // time does not tell existing usernames apart.
+  const isValid = await verifyPassword(password, user?.password ?? DUMMY_PASSWORD_HASH);
+
+  if (!user || !isValid) {
+    logSecurityEvent(user ? 'Login failed - invalid password' : 'Login failed - user not found', {
       username,
+      userId: user?.id,
       ip,
       userAgent,
     });
 
-    // Generic error to prevent username enumeration
-    return errorResponse('Invalid username or password', 401, 'INVALID_CREDENTIALS');
+    // Same status and message for both cases to prevent username enumeration.
+    return errorResponse(INVALID_CREDENTIALS, 401, 'INVALID_CREDENTIALS');
   }
 
-  // Check if user is active
+  // Checked only after a correct password, so it reveals nothing to a guesser.
   if (!user.isActive) {
     logSecurityEvent('Login failed - account disabled', {
       username,
@@ -74,20 +85,6 @@ async function loginHandler(request: NextRequest): Promise<NextResponse> {
     });
 
     return errorResponse('Account is disabled', 403, 'ACCOUNT_DISABLED');
-  }
-
-  // Verify password
-  const isValid = await verifyPassword(password, user.password);
-
-  if (!isValid) {
-    logSecurityEvent('Login failed - invalid password', {
-      username,
-      userId: user.id,
-      ip,
-      userAgent,
-    });
-
-    return errorResponse('Invalid username or password', 401, 'INVALID_CREDENTIALS');
   }
 
   // Create session
@@ -105,20 +102,7 @@ async function loginHandler(request: NextRequest): Promise<NextResponse> {
     },
   });
 
-  // Set session cookie
-  const isHttps =
-    request.headers.get('x-forwarded-proto') === 'https' ||
-    request.url.startsWith('https://');
-
-  const cookie = stringifySetCookie({
-    name: SESSION_COOKIE_NAME,
-    value: session.token,
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60, // 7 days
-    path: '/',
-  });
+  const cookie = sessionCookie(request, session.token);
 
   // Log successful login
   logger.info('Login successful', {
