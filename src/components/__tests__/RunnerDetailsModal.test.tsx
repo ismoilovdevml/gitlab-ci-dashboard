@@ -59,13 +59,50 @@ describe('RunnerDetailsModal', () => {
     expect(mockGetRunnerJobs).toHaveBeenCalledTimes(2);
   });
 
-  it('calls onClose from the close button', () => {
+  it('calls onClose from the close button', async () => {
     mockGetRunnerJobs.mockResolvedValue([]);
     const onClose = jest.fn();
     render(<RunnerDetailsModal runner={runner} isOpen onClose={onClose} />);
+    await act(async () => {});
 
     const buttons = screen.getAllByRole('button');
     fireEvent.click(buttons[0]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("drops the previous runner's jobs while another runner loads", async () => {
+    mockGetRunnerJobs.mockResolvedValueOnce([makeJob({ id: 1, name: 'old-runner-job' })]);
+    const onClose = jest.fn();
+    const { rerender } = render(<RunnerDetailsModal runner={runner} isOpen onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: /statistics/i }));
+    expect(await screen.findByTitle('old-runner-job - success')).toBeInTheDocument();
+
+    const request = deferred<Job[]>();
+    mockGetRunnerJobs.mockReturnValueOnce(request.promise);
+    rerender(<RunnerDetailsModal runner={makeRunner({ id: 8, description: 'other' })} isOpen onClose={onClose} />);
+
+    expect(screen.queryByTitle('old-runner-job - success')).not.toBeInTheDocument();
+    await act(async () => request.resolve([]));
+  });
+
+  it('shows an error when the jobs cannot be loaded', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockGetRunnerJobs.mockRejectedValue(new Error('403 Forbidden'));
+    render(<RunnerDetailsModal runner={runner} isOpen onClose={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /job history/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('403 Forbidden');
+    expect(screen.queryByText('No jobs found for this runner')).not.toBeInTheDocument();
+    jest.restoreAllMocks();
+  });
+
+  it('closes on Escape', async () => {
+    mockGetRunnerJobs.mockResolvedValue([]);
+    const onClose = jest.fn();
+    render(<RunnerDetailsModal runner={runner} isOpen onClose={onClose} />);
+    await act(async () => {});
+
+    fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalled();
   });
 });
