@@ -43,27 +43,32 @@ export function formatPercentage(value: number): string {
   return `${rounded}`;
 }
 
+/** Pajamas status pill classes (text + background + border) for a pipeline/job status. */
 export function getStatusColor(status: string): string {
   switch (status) {
     case 'success':
-      return 'text-green-500 bg-green-500/10 border-green-500/20';
+    case 'passed':
+      return 'text-gl-success bg-gl-success-bg border-gl-success/30';
     case 'failed':
-      return 'text-red-500 bg-red-500/10 border-red-500/20';
+      return 'text-gl-danger bg-gl-danger-bg border-gl-danger/30';
     case 'running':
-      return 'text-blue-500 bg-blue-500/10 border-blue-500/20';
+      return 'text-gl-info bg-gl-info-bg border-gl-info/30';
     case 'pending':
+    case 'waiting_for_resource':
+    case 'preparing':
+    case 'scheduled':
+      return 'text-gl-warning bg-gl-warning-bg border-gl-warning/30';
     case 'created':
-      return 'text-yellow-500 bg-yellow-500/10 border-yellow-500/20';
     case 'canceled':
+    case 'canceling':
     case 'skipped':
-      return 'text-gray-500 bg-gray-500/10 border-gray-500/20';
     case 'manual':
-      return 'text-purple-500 bg-purple-500/10 border-purple-500/20';
     default:
-      return 'text-gray-500 bg-gray-500/10 border-gray-500/20';
+      return 'text-gl-neutral bg-gl-neutral-bg border-gl-neutral/30';
   }
 }
 
+/** Plain-text status glyph, for places that cannot render the StatusIcon SVG (exports, titles). */
 export function getStatusIcon(status: string): string {
   switch (status) {
     case 'success':
