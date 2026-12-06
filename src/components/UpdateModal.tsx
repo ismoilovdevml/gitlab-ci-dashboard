@@ -19,7 +19,7 @@ function formatDate(dateString: string): string {
   return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 }
 
-function CommandBlock({ title, steps }: { title: string; steps: ReadonlyArray<[comment: string, command: string]> }) {
+function CommandBlock({ title, steps }: { title: string; steps: ReadonlyArray<readonly [comment: string, command: string]> }) {
   return (
     <section>
       <h3 className="mb-2 text-sm font-semibold text-gl-text">{title}</h3>
