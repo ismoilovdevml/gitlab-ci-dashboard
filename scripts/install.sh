@@ -21,7 +21,8 @@
 #   2. downloads docker-compose.yml and .env.example from this GitHub repository
 #   3. generates .env with random secrets (an existing .env is never overwritten)
 #   4. pulls the images and starts PostgreSQL, Redis and the dashboard
-#   5. prints the login URL and admin credentials
+#   5. waits for /api/health and prints the login URL and admin credentials
+#      (exits non-zero if the dashboard is not healthy within 3 minutes)
 #
 # Re-running is safe: .env is kept, docker-compose.yml is refreshed (a changed
 # copy is backed up first) and the stack is updated with `up -d`.
@@ -81,7 +82,7 @@ main() {
 
   # Resolve the port: an existing .env is the source of truth.
   local env_file="$install_dir/.env"
-  local env_created=0 port existing_port=""
+  local env_created=0 healthy=1 port existing_port=""
   if [ -f "$env_file" ]; then
     existing_port="$(env_get DASHBOARD_PORT "$env_file")"
   fi
@@ -126,6 +127,16 @@ main() {
       warn "GITLAB_WEBHOOK_SECRET is not set in $env_file, so GitLab webhooks are not authenticated."
       warn "Add GITLAB_WEBHOOK_SECRET=<output of 'openssl rand -hex 32'> to it, then run: docker compose up -d"
     fi
+    if [ -z "$(env_get TOKEN_ENCRYPTION_KEY "$env_file")" ]; then
+      if [ -n "$(env_get LICENSE_ENCRYPTION_KEY "$env_file")" ]; then
+        warn "TOKEN_ENCRYPTION_KEY is not set but the deprecated LICENSE_ENCRYPTION_KEY is."
+        warn "docker-compose.yml does not pass LICENSE_ENCRYPTION_KEY: copy its value to TOKEN_ENCRYPTION_KEY in $env_file"
+        warn "or stored GitLab tokens can no longer be decrypted."
+      else
+        warn "TOKEN_ENCRYPTION_KEY is not set in $env_file, so GitLab tokens are stored unencrypted."
+        warn "Add TOKEN_ENCRYPTION_KEY=<output of 'openssl rand -hex 32'> to it, then run: docker compose up -d"
+      fi
+    fi
   else
     ENV_FILE="$env_file" DASHBOARD_PORT="$port" QUIET=1 \
       bash "$TMP_DIR/generate-env.sh" production
@@ -148,10 +159,15 @@ main() {
     "${COMPOSE[@]}" up -d || fatal "Failed to start. Inspect with: cd $install_dir && ${COMPOSE[*]} logs"
     success "Containers started"
 
-    wait_for_http "$url/login" 180
+    # /api/health answers 200 only once migrations ran and the database is reachable.
+    wait_for_http "$url/api/health" 180 || healthy=0
   fi
 
+  # Printed even when the health check timed out: a freshly generated password is shown here.
   print_summary "$install_dir" "$url" "$env_file" "$env_created" "$skip_start" "${COMPOSE[*]}"
+  if [ "$healthy" != 1 ]; then
+    fatal "The dashboard did not become healthy. Inspect it with: cd $install_dir && ${COMPOSE[*]} logs app"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -280,22 +296,31 @@ install_file() {
 }
 
 # env_get KEY FILE -> value of the last KEY=... line (empty if missing).
+# Accepts `export KEY=...`, CRLF line endings (files edited on Windows) and values
+# wrapped in double or single quotes, the way Docker Compose reads .env.
 env_get() {
-  local line
-  line="$(grep -E "^$1=" "$2" | tail -n 1 || true)"
+  local line cr=$'\r'
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$2" | tail -n 1 || true)"
+  line="${line%"$cr"}"
   line="${line#*=}"
-  line="${line%\"}"
-  line="${line#\"}"
+  # Trim surrounding blanks.
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  case "$line" in
+    \"*\") line="${line#\"}" line="${line%\"}" ;;
+    \'*\') line="${line#\'}" line="${line%\'}" ;;
+  esac
   printf '%s' "$line"
 }
 
+# wait_for_http URL TIMEOUT -> 0 once URL answers 2xx, 1 if it never did within TIMEOUT seconds.
 wait_for_http() {
   local url="$1" timeout="$2" waited=0
   printf 'Waiting for %s (up to %ss; first start runs database setup)' "$url" "$timeout"
   while [ "$waited" -lt "$timeout" ]; do
     if curl -gfsS -o /dev/null --max-time 5 "$url" 2>/dev/null; then
       printf '\n'
-      success "Dashboard is responding"
+      success "Dashboard is healthy"
       return 0
     fi
     printf '.'
@@ -303,9 +328,9 @@ wait_for_http() {
     waited=$((waited + 3))
   done
   printf '\n'
-  warn "Dashboard did not respond within ${timeout}s. It may still be starting."
-  warn "Check progress with: cd $PWD && docker compose logs -f app"
-  return 0
+  warn "Dashboard was not healthy within ${timeout}s."
+  warn "Check progress with: cd $PWD && ${COMPOSE[*]} logs -f app"
+  return 1
 }
 
 print_summary() {
