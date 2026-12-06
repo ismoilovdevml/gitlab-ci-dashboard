@@ -3,6 +3,8 @@ import packageJson from '../../../../package.json';
 import { logger } from '@/lib/logger';
 
 const GITHUB_REPO = 'ismoilovdevml/gitlab-ci-dashboard';
+// The update check is optional; never hold the request (or a server worker) on a slow GitHub.
+const FETCH_TIMEOUT_MS = 5000;
 
 export async function GET() {
   try {
@@ -15,7 +17,8 @@ export async function GET() {
           'Accept': 'application/vnd.github.v3+json',
           'User-Agent': 'GitLab-CI-Dashboard'
         },
-        next: { revalidate: 3600 } // Cache for 1 hour
+        next: { revalidate: 3600 }, // Cache for 1 hour
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       }
     );
 
@@ -24,7 +27,10 @@ export async function GET() {
     }
 
     const data = await response.json();
-    const latestVersion = data.tag_name.replace('v', '');
+    if (typeof data?.tag_name !== 'string') {
+      throw new Error('Unexpected release payload');
+    }
+    const latestVersion = data.tag_name.replace(/^v/, '');
     const updateAvailable = compareVersions(currentVersion, latestVersion);
 
     return NextResponse.json({
@@ -36,7 +42,7 @@ export async function GET() {
       releaseNotes: data.body
     });
   } catch (error) {
-    logger.error('Version check failed', { error });
+    logger.warn('Version check failed', { error: error instanceof Error ? error.message : String(error) });
     return NextResponse.json({
       currentVersion: packageJson.version,
       latestVersion: packageJson.version,
