@@ -10,6 +10,7 @@ import GitLabAPI, {
   parsePagination,
   resetGitLabAPI,
 } from '@/lib/gitlab-api';
+import type { Pipeline } from '@/lib/gitlab-api';
 import { areSegmentsSafe, matchProxyRoute, PROXY_ALLOWLIST } from '@/lib/gitlab/proxy-allowlist';
 import { mapWithConcurrency } from '@/lib/concurrency';
 
@@ -78,6 +79,7 @@ const METHOD_CALLS: Record<string, unknown[]> = {
   getPipelinePage: [7, { page: 2, status: 'failed', updatedAfter: NOW }],
   getAllActivePipelines: [],
   getPipeline: [7, 11],
+  getPipelineDurations: [7, [{ id: 11, status: 'success' }]],
   retryPipeline: [7, 11],
   cancelPipeline: [7, 11],
   getPipelineJobs: [7, 11],
@@ -354,6 +356,44 @@ describe('GitLabAPI (browser client via the server proxy)', () => {
       await api[method](7, 13);
 
       expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`POST ${url}`]);
+    });
+  });
+
+  describe('getPipelineDurations', () => {
+    it('reads finished pipelines only, at most `limit`, and caches each duration', async () => {
+      const api = new GitLabAPI();
+      const requests = attachRecorder(api);
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      const record = http.defaults.adapter as (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
+        const response = await record(config);
+        const id = Number((config.url ?? '').split('/').pop());
+        return { ...response, data: { id, duration: id * 10 } };
+      };
+      const pipelines = [
+        { id: 1, status: 'running' },
+        { id: 2, status: 'success' },
+        { id: 3, status: 'failed' },
+        { id: 4, status: 'canceled' },
+        { id: 5, status: 'success' },
+      ] as Pipeline[];
+
+      await expect(api.getPipelineDurations(7, pipelines, 3)).resolves.toEqual([20, 30, 40]);
+      expect(requests.map((r) => r.url)).toEqual(['projects/7/pipelines/2', 'projects/7/pipelines/3', 'projects/7/pipelines/4']);
+
+      await api.getPipelineDurations(7, pipelines, 3);
+      expect(requests).toHaveLength(3);
+    });
+
+    it('skips pipelines whose details fail instead of failing the whole call', async () => {
+      const api = new GitLabAPI();
+      const http = (api as unknown as { api: AxiosInstance }).api;
+      http.defaults.adapter = async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        if (config.url?.endsWith('/2')) throw Object.assign(new Error('boom'), { response: { status: 500, data: {} } });
+        return { data: { duration: 50 }, status: 200, statusText: 'OK', headers: {}, config };
+      };
+      const pipelines = [{ id: 2, status: 'success' }, { id: 3, status: 'success' }] as Pipeline[];
+      await expect(api.getPipelineDurations(7, pipelines)).resolves.toEqual([50]);
     });
   });
 

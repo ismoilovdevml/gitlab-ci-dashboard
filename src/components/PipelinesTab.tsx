@@ -54,6 +54,8 @@ export default function PipelinesTab() {
   const { notifyPipelineRetry, notifyPipelineCancel, notifyError } = useNotifications();
   const [selectedProject, setSelectedProject] = useState<number | null>(null);
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  // Durations of the page's most recent finished pipelines (the list API has none).
+  const [durations, setDurations] = useState<number[] | null>(null);
   const [selectedPipeline, setSelectedPipeline] = useState<Pipeline | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
@@ -99,6 +101,13 @@ export default function PipelinesTab() {
       const { pipelines: pageItems, ...pageInfo } = result;
       setPipelines(pageItems);
       setPagination(pageInfo);
+      setDurations(null);
+      void api
+        .getPipelineDurations(selectedProject, pageItems)
+        .then((values) => {
+          if (requestId === latestRequest.current) setDurations(values);
+        })
+        .catch(() => undefined);
     } catch (error) {
       if (requestId === latestRequest.current) {
         console.error('Failed to load pipelines:', error);
@@ -150,6 +159,7 @@ export default function PipelinesTab() {
     latestRequest.current += 1;
     latestJobsRequest.current += 1;
     setPipelines([]);
+    setDurations(null);
     setPagination(null);
     setSelectedPipeline(null);
     setJobs([]);
@@ -243,7 +253,7 @@ export default function PipelinesTab() {
     const failedCount = pipelines.filter(p => p.status === 'failed').length;
     const runningCount = pipelines.filter(p => p.status === 'running').length;
     const pendingCount = pipelines.filter(p => p.status === 'pending').length;
-    const pipelinesWithDuration = pipelines.filter(p => p.duration);
+    const known = durations ?? pipelines.map((p) => p.duration).filter((d): d is number => typeof d === 'number' && d > 0);
 
     return {
       total: pipelines.length,
@@ -251,14 +261,12 @@ export default function PipelinesTab() {
       failed: failedCount,
       running: runningCount,
       pending: pendingCount,
-      avgDuration: pipelinesWithDuration.length > 0
-        ? pipelinesWithDuration.reduce((sum, p) => sum + (p.duration || 0), 0) / pipelinesWithDuration.length
-        : null,
+      avgDuration: known.length > 0 ? known.reduce((sum, d) => sum + d, 0) / known.length : null,
       successRate: pipelines.length > 0
         ? formatPercentage((successCount / pipelines.length) * 100)
         : '0',
     };
-  }, [pipelines]);
+  }, [pipelines, durations]);
 
   const totalPages = pagination?.totalPages ?? null;
   const hasNextPage =

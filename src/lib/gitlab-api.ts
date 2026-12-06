@@ -227,6 +227,8 @@ function registryKeys(projectId: number, repositoryId: number): string[] {
 /** Parallel GitLab requests per fan-out (browser allows ~6 per host on HTTP/1.1). */
 export const REQUEST_CONCURRENCY = 6;
 
+const FINISHED_PIPELINE_STATUSES: ReadonlySet<string> = new Set(['success', 'failed', 'canceled']);
+
 // Export cache utilities for external use
 export const invalidateCache = async (pattern?: string) => {
   if (!pattern) {
@@ -766,6 +768,32 @@ class GitLabAPI {
   async getPipeline(projectId: number, pipelineId: number): Promise<Pipeline> {
     const response = await this.api.get(apiPath('projects', projectId, 'pipelines', pipelineId));
     return response.data;
+  }
+
+  /**
+   * Durations (seconds) of up to `limit` finished pipelines from `pipelines`.
+   * GitLab's pipeline list has no `duration`, so each one is read from the
+   * pipeline itself; a finished pipeline's duration only changes on retry
+   * (which clears the project's pipeline cache), so results are cached long.
+   */
+  async getPipelineDurations(projectId: number, pipelines: Pipeline[], limit = 10): Promise<number[]> {
+    const finished = pipelines.filter((p) => FINISHED_PIPELINE_STATUSES.has(p.status)).slice(0, limit);
+    const durations = await mapWithConcurrency(finished, 4, async (pipeline) => {
+      if (typeof pipeline.duration === 'number') return pipeline.duration;
+      try {
+        return await cachedFetch(
+          `gitlab:pipelines:${projectId}:duration:${pipeline.id}`,
+          async (signal) => {
+            const response = await this.api.get(apiPath('projects', projectId, 'pipelines', pipeline.id), { signal });
+            return typeof response.data?.duration === 'number' ? (response.data.duration as number) : null;
+          },
+          CacheTTL.VERY_LONG
+        );
+      } catch {
+        return null;
+      }
+    });
+    return durations.filter((d): d is number => typeof d === 'number' && d > 0);
   }
 
   async retryPipeline(projectId: number, pipelineId: number): Promise<Pipeline> {
