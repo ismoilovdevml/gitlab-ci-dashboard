@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useShallow } from 'zustand/react/shallow';
 import { useDashboardStore } from '@/store/dashboard-store';
-import { CSRF_HEADER, peekCsrfToken, withCsrf } from '@/lib/api/csrf-client';
+import { CSRF_HEADER, getCsrfToken, peekCsrfToken, withCsrf } from '@/lib/api/csrf-client';
 import { logger } from '@/lib/logger';
 import { loadStoredPreferences } from './useConfigLoader';
 
@@ -51,6 +51,8 @@ export function useUserPreferences() {
       // we keep the local values); either way there is nothing to write back.
       lastSaved.current = serialize(selectPreferences(useDashboardStore.getState()));
       isLoaded.current = true;
+      // The page-hide save below must send synchronously, so have a CSRF token ready.
+      void getCsrfToken().catch(() => undefined);
     });
     return () => {
       active = false;

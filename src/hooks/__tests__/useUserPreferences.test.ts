@@ -10,6 +10,7 @@ jest.mock('@/lib/logger', () => ({
 }));
 jest.mock('@/lib/api/csrf-client', () => ({
   CSRF_HEADER: 'x-csrf-token',
+  getCsrfToken: () => Promise.resolve('csrf-test'),
   peekCsrfToken: () => 'csrf-test',
   withCsrf: <T,>(request: (headers: Record<string, string>) => Promise<T>) =>
     request({ 'x-csrf-token': 'csrf-test' }),
