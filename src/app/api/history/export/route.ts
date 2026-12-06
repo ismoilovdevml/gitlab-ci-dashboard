@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { logger } from '@/lib/logger';
+import { toCsvRow } from '@/lib/csv';
 
 export async function GET(request: NextRequest) {
   try {
@@ -92,7 +93,6 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Generate CSV in streaming fashion
     const csvHeaders = ['Date', 'Project', 'Pipeline ID', 'Status', 'Channel', 'Message', 'Sent', 'Error'];
     const csvRows = history.map(h => [
       h.createdAt.toISOString(),
@@ -100,19 +100,16 @@ export async function GET(request: NextRequest) {
       h.pipelineId.toString(),
       h.status,
       h.channel,
-      `"${h.message.replace(/"/g, '""')}"`, // Escape quotes
+      h.message,
       h.sent ? 'Yes' : 'No',
-      h.error ? `"${h.error.replace(/"/g, '""')}"` : '',
+      h.error ?? '',
     ]);
 
-    const csv = [
-      csvHeaders.join(','),
-      ...csvRows.map(row => row.join(',')),
-    ].join('\n');
+    const csv = [csvHeaders, ...csvRows].map(toCsvRow).join('\n');
 
     return new NextResponse(csv, {
       headers: {
-        'Content-Type': 'text/csv',
+        'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="alert-history-${new Date().toISOString().split('T')[0]}.csv"`,
       },
     });

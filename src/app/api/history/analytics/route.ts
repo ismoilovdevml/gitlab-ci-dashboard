@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { redis } from '@/lib/db/redis';
 import { logger } from '@/lib/logger';
@@ -10,6 +11,29 @@ function analyticsCacheKey(organizationId: string | null, days: number): string 
 
 const CACHE_TTL = 300; // 5 minutes
 
+const DEFAULT_DAYS = 30;
+const MAX_DAYS = 365;
+
+/** `days` query parameter: default 30, clamped to 1..365; null when it is not a number. */
+function parseDays(raw: string | null): number | null {
+  if (raw === null || raw.trim() === '') return DEFAULT_DAYS;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(MAX_DAYS, Math.max(1, Math.floor(n)));
+}
+
+interface SentCounts {
+  total: number;
+  success: number;
+  failed: number;
+}
+
+function addCount(target: SentCounts, sent: boolean, count: number) {
+  target.total += count;
+  if (sent) target.success += count;
+  else target.failed += count;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { db, auth } = await getOrgPrisma();
@@ -17,12 +41,18 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { searchParams } = new URL(request.url);
-    const days = parseInt(searchParams.get('days') || '30');
+    const days = parseDays(request.nextUrl.searchParams.get('days'));
+    if (days === null) {
+      return NextResponse.json(
+        { error: '`days` must be a number between 1 and 365', code: 'VALIDATION_ERROR' },
+        { status: 400 }
+      );
+    }
+    const cacheKey = analyticsCacheKey(auth.organizationId, days);
 
     // Try to get from cache
     try {
-      const cached = await redis.get(analyticsCacheKey(auth.organizationId, days));
+      const cached = await redis.get(cacheKey);
       if (cached) {
         return NextResponse.json(JSON.parse(cached));
       }
@@ -32,91 +62,62 @@ export async function GET(request: NextRequest) {
 
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
+    const where = { createdAt: { gte: startDate } };
 
-    // Get all history records within date range
-    const history = await db.alertHistory.findMany({
-      where: {
-        createdAt: {
-          gte: startDate,
-        },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
+    // Aggregate in the database; only grouped counts come back, never the rows.
+    // $queryRaw is not covered by the org-scoping extension, so the organization filter is
+    // explicit there (no organization = single-tenant install = all rows, as getScopedPrisma).
+    const orgFilter = auth.organizationId
+      ? Prisma.sql`AND "organizationId" = ${auth.organizationId}`
+      : Prisma.empty;
+    const [byChannel, byStatus, byProject, byDay] = await Promise.all([
+      db.alertHistory.groupBy({ by: ['channel', 'sent'], where, _count: { _all: true } }),
+      db.alertHistory.groupBy({ by: ['status'], where, _count: { _all: true } }),
+      db.alertHistory.groupBy({ by: ['projectName', 'sent'], where, _count: { _all: true } }),
+      db.$queryRaw<Array<{ date: string; sent: boolean; count: bigint | number }>>`
+        SELECT to_char(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS "date", "sent", COUNT(*) AS "count"
+        FROM "alert_history"
+        WHERE "createdAt" >= ${startDate} ${orgFilter}
+        GROUP BY 1, 2
+        ORDER BY 1`,
+    ]);
 
-    // Calculate statistics
-    const totalAlerts = history.length;
-    const successfulAlerts = history.filter(h => h.sent).length;
-    const failedAlerts = history.filter(h => !h.sent).length;
-    const successRate = totalAlerts > 0 ? (successfulAlerts / totalAlerts) * 100 : 0;
+    const summary: SentCounts = { total: 0, success: 0, failed: 0 };
+    const channelStats: Record<string, SentCounts> = {};
+    for (const row of byChannel) {
+      const counts = (channelStats[row.channel] ??= { total: 0, success: 0, failed: 0 });
+      addCount(counts, row.sent, row._count._all);
+      addCount(summary, row.sent, row._count._all);
+    }
 
-    // Group by channel
-    const channelStats = history.reduce((acc, h) => {
-      if (!acc[h.channel]) {
-        acc[h.channel] = { total: 0, success: 0, failed: 0 };
-      }
-      acc[h.channel].total++;
-      if (h.sent) {
-        acc[h.channel].success++;
-      } else {
-        acc[h.channel].failed++;
-      }
-      return acc;
-    }, {} as Record<string, { total: number; success: number; failed: number }>);
+    const statusStats: Record<string, number> = {};
+    for (const row of byStatus) {
+      statusStats[row.status] = row._count._all;
+    }
 
-    // Group by status
-    const statusStats = history.reduce((acc, h) => {
-      if (!acc[h.status]) {
-        acc[h.status] = 0;
-      }
-      acc[h.status]++;
-      return acc;
-    }, {} as Record<string, number>);
-
-    // Group by project
-    const projectStats = history.reduce((acc, h) => {
-      if (!acc[h.projectName]) {
-        acc[h.projectName] = { total: 0, success: 0, failed: 0 };
-      }
-      acc[h.projectName].total++;
-      if (h.sent) {
-        acc[h.projectName].success++;
-      } else {
-        acc[h.projectName].failed++;
-      }
-      return acc;
-    }, {} as Record<string, { total: number; success: number; failed: number }>);
-
-    // Get top 5 projects by alert count
+    const projectStats: Record<string, SentCounts> = {};
+    for (const row of byProject) {
+      const counts = (projectStats[row.projectName] ??= { total: 0, success: 0, failed: 0 });
+      addCount(counts, row.sent, row._count._all);
+    }
     const topProjects = Object.entries(projectStats)
       .sort(([, a], [, b]) => b.total - a.total)
       .slice(0, 5)
       .map(([name, stats]) => ({ name, ...stats }));
 
-    // Time series data (daily)
-    const timeSeriesData: Record<string, { date: string; total: number; success: number; failed: number }> = {};
+    const timeSeriesData: Record<string, { date: string } & SentCounts> = {};
+    for (const row of byDay) {
+      const day = (timeSeriesData[row.date] ??= { date: row.date, total: 0, success: 0, failed: 0 });
+      addCount(day, row.sent, Number(row.count));
+    }
+    const timeSeries = Object.values(timeSeriesData).sort((a, b) => a.date.localeCompare(b.date));
 
-    history.forEach(h => {
-      const date = h.createdAt.toISOString().split('T')[0];
-      if (!timeSeriesData[date]) {
-        timeSeriesData[date] = { date, total: 0, success: 0, failed: 0 };
-      }
-      timeSeriesData[date].total++;
-      if (h.sent) {
-        timeSeriesData[date].success++;
-      } else {
-        timeSeriesData[date].failed++;
-      }
-    });
-
-    const timeSeries = Object.values(timeSeriesData).sort((a, b) =>
-      new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
-
+    const successRate = summary.total > 0 ? (summary.success / summary.total) * 100 : 0;
     const analytics = {
       summary: {
-        totalAlerts,
-        successfulAlerts,
-        failedAlerts,
+        totalAlerts: summary.total,
+        successfulAlerts: summary.success,
+        failedAlerts: summary.failed,
         successRate: Math.round(successRate * 100) / 100,
       },
       channelStats,
@@ -127,7 +128,7 @@ export async function GET(request: NextRequest) {
 
     // Cache the response
     try {
-      await redis.setex(analyticsCacheKey(auth.organizationId, days), CACHE_TTL, JSON.stringify(analytics));
+      await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(analytics));
     } catch (cacheError) {
       logger.warn('Cache write failed', { error: cacheError });
     }

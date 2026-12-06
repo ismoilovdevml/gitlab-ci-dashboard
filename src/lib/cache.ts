@@ -1,22 +1,16 @@
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import { availableRedis } from './db/redis';
 import { logger } from './logger';
+import { singleflight } from './singleflight';
 
-let redis: Redis | null = null;
-
-const legacyRetryStrategy = (times: number): number => Math.min(times * 50, 2000);
-
+// All Redis access goes through the shared connection in db/redis.ts. availableRedis() throws
+// during a known outage, which every helper below treats as a cache failure (pass-through).
 function getRedis(): Redis {
-  if (!redis) {
-    const redisUrl = process.env.REDIS_URL;
-    if (!redisUrl) {
-      throw new Error('REDIS_URL is not defined');
-    }
-    // ioredis 6 defaults to exponential backoff capped at 5s, which with the default
-    // maxRetriesPerRequest (20) holds a request ~70s when Redis is down. Keep the
-    // v5 linear backoff so callers fail (and fall back) within ~10s.
-    redis = new Redis(redisUrl, { retryStrategy: legacyRetryStrategy });
-  }
-  return redis;
+  return availableRedis();
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export interface CacheOptions {
@@ -25,8 +19,40 @@ export interface CacheOptions {
   tags?: string[];
 }
 
+type CacheRead<T> = { hit: true; value: T } | { hit: false };
+
+async function readCache<T>(cacheKey: string): Promise<CacheRead<T>> {
+  try {
+    const cached = await getRedis().get(cacheKey);
+    if (cached !== null) {
+      logger.debug('Cache hit', { key: cacheKey });
+      return { hit: true, value: JSON.parse(cached) as T };
+    }
+    logger.debug('Cache miss', { key: cacheKey });
+  } catch (error) {
+    logger.warn('Cache read failed', { key: cacheKey, error: errorMessage(error) });
+  }
+  return { hit: false };
+}
+
+async function writeCache(cacheKey: string, value: unknown, ttl: number, prefix: string, tags?: string[]) {
+  try {
+    const client = getRedis();
+    const pipeline = client.multi().setex(cacheKey, ttl, JSON.stringify(value));
+    for (const tag of tags ?? []) {
+      const tagKey = `${prefix}:tag:${tag}`;
+      pipeline.sadd(tagKey, cacheKey).expire(tagKey, ttl);
+    }
+    await pipeline.exec();
+  } catch (error) {
+    logger.warn('Cache write failed', { key: cacheKey, error: errorMessage(error) });
+  }
+}
+
 /**
- * Cache with TTL - Smart caching with automatic invalidation
+ * Cache with TTL. On a miss `fn` runs once and its result is cached; concurrent misses for the
+ * same key share that one run. Redis failures make this a pass-through to `fn`. Errors thrown
+ * by `fn` propagate unchanged and `fn` is never called a second time.
  * @param key - Cache key
  * @param fn - Function to execute if cache miss
  * @param options - Cache options
@@ -40,40 +66,14 @@ export async function cacheWithTTL<T>(
   const { ttl = 300, prefix = 'cache' } = options; // Default 5 minutes
   const cacheKey = `${prefix}:${key}`;
 
-  try {
-    const client = getRedis();
+  const cached = await readCache<T>(cacheKey);
+  if (cached.hit) return cached.value;
 
-    // Try to get from cache
-    const cached = await client.get(cacheKey);
-
-    if (cached) {
-      logger.debug('Cache hit', { key: cacheKey });
-      return JSON.parse(cached) as T;
-    }
-
-    logger.debug('Cache miss', { key: cacheKey });
-
-    // Execute function
+  return singleflight(`cacheWithTTL:${cacheKey}`, async () => {
     const result = await fn();
-
-    // Store in cache
-    await client.setex(cacheKey, ttl, JSON.stringify(result));
-
-    // Store tags for invalidation
-    if (options.tags && options.tags.length > 0) {
-      for (const tag of options.tags) {
-        const tagKey = `${prefix}:tag:${tag}`;
-        await client.sadd(tagKey, cacheKey);
-        await client.expire(tagKey, ttl);
-      }
-    }
-
+    await writeCache(cacheKey, result, ttl, prefix, options.tags);
     return result;
-  } catch (error) {
-    logger.error('Cache error', { key: cacheKey, error });
-    // If cache fails, still return the result
-    return await fn();
-  }
+  });
 }
 
 /**

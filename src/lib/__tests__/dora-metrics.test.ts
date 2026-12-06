@@ -73,4 +73,15 @@ describe('dora-metrics writes go through the supplied scoped client', () => {
 
     expect(db.deployment.create).toHaveBeenCalledTimes(1);
   });
+
+  it('trackDeployment propagates database errors instead of swallowing them', async () => {
+    const db = makeDb();
+    db.deployment.create.mockRejectedValue(new Error('db down'));
+
+    await expect(
+      trackDeployment(
+        db as unknown as DbClient, 1, 'proj', 10, 'production', 'success', new Date(), null, 'abc', 'main', null
+      )
+    ).rejects.toThrow('db down');
+  });
 });
