@@ -6,8 +6,8 @@ import { POST as CHANGE_PASSWORD } from '../change-password/route';
 import { POST as LOGOUT } from '../logout/route';
 
 const mockPrisma = {
-  session: { findUnique: jest.fn() },
-  user: { update: jest.fn() },
+  session: { findUnique: jest.fn(), deleteMany: jest.fn() },
+  user: { update: jest.fn(), updateMany: jest.fn(), findUnique: jest.fn() },
 };
 
 jest.mock('@/lib/db/prisma', () => ({

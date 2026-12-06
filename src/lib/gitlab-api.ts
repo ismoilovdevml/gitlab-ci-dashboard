@@ -1,5 +1,6 @@
 import axios, { AxiosInstance } from 'axios';
 import { withCsrf } from './api/csrf-client';
+import { mapWithConcurrency } from './concurrency';
 
 /**
  * Server-side proxy for the GitLab REST API (`src/app/api/gitlab/v4`). The
@@ -115,6 +116,13 @@ class LRUCache<T> {
 // LRU cache with max 1000 entries to prevent memory leaks
 const clientCache = new LRUCache<unknown>(1000);
 
+// Requests still in flight, by cache key, so concurrent callers share one.
+const inflight = new Map<string, Promise<unknown>>();
+
+// Bumped on every invalidation. A request that started before an invalidation
+// must not write its (possibly stale) result back into the cache.
+let cacheGeneration = 0;
+
 function getCached<T>(key: string): T | null {
   return clientCache.get(key) as T | null;
 }
@@ -123,54 +131,111 @@ function setCache(key: string, data: unknown, ttlSeconds: number): void {
   clientCache.set(key, data, ttlSeconds);
 }
 
-// Helper function to cache async calls
+/** True for an axios cancellation or a DOM AbortError. */
+export function isAbortError(error: unknown): boolean {
+  if (axios.isCancel(error)) return true;
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'CanceledError');
+}
+
+export interface RequestOptions {
+  /** Aborts the HTTP request (e.g. when the component unmounts). */
+  signal?: AbortSignal;
+}
+
+interface CachedFetchOptions extends RequestOptions {
+  /** Skip the cached value and in-flight request; the result is still cached. */
+  force?: boolean;
+}
+
+/**
+ * Serves `key` from the cache, or joins a request for the same key that is
+ * already in flight, or starts `fetcher`. The in-flight entry is removed when
+ * the request settles.
+ */
 async function cachedFetch<T>(
   key: string,
-  fetcher: () => Promise<T>,
+  fetcher: (signal?: AbortSignal) => Promise<T>,
   ttlSeconds: number,
-  force = false
+  options: CachedFetchOptions = {}
 ): Promise<T> {
+  const { force = false, signal } = options;
   if (!force) {
     const cached = getCached<T>(key);
-    if (cached) return cached;
+    if (cached !== null) return cached;
+
+    const pending = inflight.get(key) as Promise<T> | undefined;
+    if (pending) {
+      try {
+        return await pending;
+      } catch (error) {
+        // The shared request was aborted by the caller that started it; this
+        // caller still wants the data, so fetch it again below.
+        if (!isAbortError(error) || signal?.aborted) throw error;
+      }
+    }
   }
 
-  const data = await fetcher();
-  setCache(key, data, ttlSeconds);
-  return data;
+  const generation = cacheGeneration;
+  const promise = fetcher(signal).then((data) => {
+    if (generation === cacheGeneration) setCache(key, data, ttlSeconds);
+    return data;
+  });
+  inflight.set(key, promise);
+  const settle = () => {
+    if (inflight.get(key) === promise) inflight.delete(key);
+  };
+  promise.then(settle, settle);
+  return promise;
 }
 
-// Helper function to process items in batches with concurrency limit
-async function batchProcess<T, R>(
-  items: T[],
-  processor: (item: T) => Promise<R>,
-  concurrency: number = 5
-): Promise<R[]> {
-  const results: R[] = [];
-
-  for (let i = 0; i < items.length; i += concurrency) {
-    const batch = items.slice(i, i + concurrency);
-    const batchResults = await Promise.all(
-      batch.map(item => processor(item).catch(() => null as R))
-    );
-    results.push(...batchResults);
+function dropKeys(matches: (key: string) => boolean): void {
+  cacheGeneration++;
+  for (const key of Array.from(clientCache.keys())) {
+    if (matches(key)) clientCache.delete(key);
   }
-
-  return results;
+  for (const key of Array.from(inflight.keys())) {
+    if (matches(key)) inflight.delete(key);
+  }
 }
+
+/**
+ * Drops cached entries per `prefixes`: one ending in `:` matches every key
+ * that starts with it, any other matches that key exactly or as a `key:` prefix.
+ */
+function invalidatePrefixes(...prefixes: string[]): void {
+  dropKeys((key) =>
+    prefixes.some((prefix) => key === prefix || key.startsWith(prefix.endsWith(':') ? prefix : `${prefix}:`))
+  );
+}
+
+// Cache keys touched by a job or pipeline action in `projectId`.
+function pipelineKeys(projectId: number): string[] {
+  return [
+    `gitlab:pipelines:${projectId}:`,
+    `gitlab:jobs:${projectId}:`,
+    'gitlab:active-pipelines',
+    'gitlab:runner:',
+    'gitlab:insights:',
+  ];
+}
+
+// Cache keys touched by deleting a container tag or repository.
+function registryKeys(projectId: number, repositoryId: number): string[] {
+  return [`gitlab:container:tags:${projectId}:${repositoryId}`, 'gitlab:container:repositories:'];
+}
+
+/** Parallel GitLab requests per fan-out (browser allows ~6 per host on HTTP/1.1). */
+export const REQUEST_CONCURRENCY = 6;
 
 // Export cache utilities for external use
 export const invalidateCache = async (pattern?: string) => {
   if (!pattern) {
+    cacheGeneration++;
     clientCache.clear();
+    inflight.clear();
     return;
   }
-  // Clear matching keys
-  for (const key of clientCache.keys()) {
-    if (key.includes(pattern)) {
-      clientCache.delete(key);
-    }
-  }
+  dropKeys((key) => key.includes(pattern));
 };
 
 export const getCache = () => {
@@ -484,6 +549,20 @@ export function countFromResponse(data: unknown, headers: unknown): number | nul
   return nextPage === '' ? length : null;
 }
 
+function httpStatus(error: unknown): number | undefined {
+  return (error as { response?: { status?: number } } | null)?.response?.status;
+}
+
+function isPermissionError(error: unknown): boolean {
+  const status = httpStatus(error);
+  return status === 403 || status === 404;
+}
+
+// `runners/all` and `projects/:id/runners` omit these; `runners/:id` has them.
+function needsRunnerDetails(runner: Runner): boolean {
+  return runner.tag_list === undefined || runner.version === undefined || runner.contacted_at === undefined;
+}
+
 class GitLabAPI {
   private api: AxiosInstance;
 
@@ -491,6 +570,15 @@ class GitLabAPI {
     this.api = axios.create({
       baseURL: GITLAB_PROXY_BASE_URL,
       allowAbsoluteUrls: false,
+    });
+    // The token was removed (e.g. from another tab): forget the cached
+    // "configured" answer so the next getGitLabAPIAsync() asks again.
+    this.api.interceptors.response.use(undefined, (error: unknown) => {
+      const response = (error as { response?: { status?: number; data?: { code?: unknown } } })?.response;
+      if (response?.status === 409 && response.data?.code === 'GITLAB_NOT_CONFIGURED') {
+        forgetTokenConfigured();
+      }
+      return Promise.reject(error);
     });
   }
 
@@ -501,6 +589,19 @@ class GitLabAPI {
 
   private async delete(path: string): Promise<void> {
     await withCsrf((headers) => this.api.delete(path, { headers }));
+  }
+
+  /**
+   * Runs a mutation and then drops the cached reads it makes stale, so the
+   * next load shows the change. Also on failure: the request may still have
+   * reached GitLab (e.g. a timeout).
+   */
+  private async mutate<T>(request: Promise<T>, stalePrefixes: string[]): Promise<T> {
+    try {
+      return await request;
+    } finally {
+      invalidatePrefixes(...stalePrefixes);
+    }
   }
 
   private async countItems(path: string): Promise<number | null> {
@@ -528,10 +629,10 @@ class GitLabAPI {
   }
 
   // Projects
-  async getProjects(page = 1, perPage = 20): Promise<Project[]> {
+  async getProjects(page = 1, perPage = 20, options: CachedFetchOptions = {}): Promise<Project[]> {
     return cachedFetch(
       `gitlab:projects:${page}:${perPage}`,
-      async () => {
+      async (signal) => {
         const response = await this.api.get(apiPath('projects'), {
           params: {
             membership: true,
@@ -540,19 +641,21 @@ class GitLabAPI {
             page,
             statistics: true,
           },
+          signal,
         });
         return response.data;
       },
-      CacheTTL.LONG
+      CacheTTL.LONG,
+      options
     );
   }
 
   async starProject(projectId: number): Promise<Project> {
-    return this.post(apiPath('projects', projectId, 'star'));
+    return this.mutate(this.post(apiPath('projects', projectId, 'star')), ['gitlab:projects:']);
   }
 
   async unstarProject(projectId: number): Promise<Project> {
-    return this.post(apiPath('projects', projectId, 'unstar'));
+    return this.mutate(this.post(apiPath('projects', projectId, 'unstar')), ['gitlab:projects:']);
   }
 
   async getProject(projectId: number): Promise<Project> {
@@ -588,20 +691,28 @@ class GitLabAPI {
   }
 
   // Pipelines
-  async getPipelines(projectId: number, page = 1, perPage = 20): Promise<Pipeline[]> {
+  /** `force` fetches fresh data (and refreshes the cache), e.g. for polling. */
+  async getPipelines(
+    projectId: number,
+    page = 1,
+    perPage = 20,
+    options: CachedFetchOptions = {}
+  ): Promise<Pipeline[]> {
     return cachedFetch(
       `gitlab:pipelines:${projectId}:${page}:${perPage}`,
-      async () => {
+      async (signal) => {
         const response = await this.api.get(apiPath('projects', projectId, 'pipelines'), {
           params: {
             per_page: perPage,
             page,
             order_by: 'updated_at',
           },
+          signal,
         });
         return response.data;
       },
-      CacheTTL.MEDIUM // 2 minutes cache for pipelines
+      CacheTTL.MEDIUM, // 2 minutes cache for pipelines
+      options
     );
   }
 
@@ -632,7 +743,7 @@ class GitLabAPI {
       async () => {
         // Limit to 20 most active projects to reduce memory usage
         const projects = await this.getProjects(1, 20);
-        const pipelinePromises = projects.map(project =>
+        const allPipelines = await mapWithConcurrency(projects, REQUEST_CONCURRENCY, (project) =>
           // Direct API call without cache for fresh data
           this.api.get(apiPath('projects', project.id, 'pipelines'), {
             params: {
@@ -640,9 +751,8 @@ class GitLabAPI {
               page: 1,
               order_by: 'updated_at',
             },
-          }).then(res => res.data as Pipeline[]).catch(() => [])
+          }).then(res => res.data as Pipeline[]).catch((): Pipeline[] => [])
         );
-        const allPipelines = await Promise.all(pipelinePromises);
         return allPipelines
           .flat()
           .filter(p => ['running', 'pending', 'created'].includes(p.status))
@@ -659,23 +769,50 @@ class GitLabAPI {
   }
 
   async retryPipeline(projectId: number, pipelineId: number): Promise<Pipeline> {
-    return this.post(apiPath('projects', projectId, 'pipelines', pipelineId, 'retry'));
+    return this.mutate(
+      this.post(apiPath('projects', projectId, 'pipelines', pipelineId, 'retry')),
+      pipelineKeys(projectId)
+    );
   }
 
   async cancelPipeline(projectId: number, pipelineId: number): Promise<Pipeline> {
-    return this.post(apiPath('projects', projectId, 'pipelines', pipelineId, 'cancel'));
+    return this.mutate(
+      this.post(apiPath('projects', projectId, 'pipelines', pipelineId, 'cancel')),
+      pipelineKeys(projectId)
+    );
   }
 
   // Jobs
-  async getPipelineJobs(projectId: number, pipelineId: number): Promise<Job[]> {
+  async getPipelineJobs(projectId: number, pipelineId: number, options: CachedFetchOptions = {}): Promise<Job[]> {
     return cachedFetch(
       `gitlab:jobs:${projectId}:${pipelineId}`,
-      async () => {
-        const response = await this.api.get(apiPath('projects', projectId, 'pipelines', pipelineId, 'jobs'));
+      async (signal) => {
+        const response = await this.api.get(
+          apiPath('projects', projectId, 'pipelines', pipelineId, 'jobs'),
+          { signal }
+        );
         return response.data;
       },
-      CacheTTL.REALTIME // 10 seconds cache for jobs to catch running jobs in real-time
+      CacheTTL.REALTIME, // 5 seconds cache for jobs to catch running jobs in real-time
+      options
     );
+  }
+
+  /**
+   * A project's jobs in the given states (newest first), one request for all
+   * of its pipelines. Not cached: used for live views.
+   */
+  async getProjectJobs(
+    projectId: number,
+    scope: string[],
+    perPage = 20,
+    options: RequestOptions = {}
+  ): Promise<Job[]> {
+    const response = await this.api.get<Job[]>(apiPath('projects', projectId, 'jobs'), {
+      params: { per_page: perPage, page: 1, scope },
+      signal: options.signal,
+    });
+    return response.data;
   }
 
   async getJob(projectId: number, jobId: number): Promise<Job> {
@@ -689,105 +826,83 @@ class GitLabAPI {
   }
 
   async retryJob(projectId: number, jobId: number): Promise<Job> {
-    return this.post(apiPath('projects', projectId, 'jobs', jobId, 'retry'));
+    return this.mutate(this.post(apiPath('projects', projectId, 'jobs', jobId, 'retry')), pipelineKeys(projectId));
   }
 
   async cancelJob(projectId: number, jobId: number): Promise<Job> {
-    return this.post(apiPath('projects', projectId, 'jobs', jobId, 'cancel'));
+    return this.mutate(this.post(apiPath('projects', projectId, 'jobs', jobId, 'cancel')), pipelineKeys(projectId));
   }
 
   async playJob(projectId: number, jobId: number): Promise<Job> {
-    return this.post(apiPath('projects', projectId, 'jobs', jobId, 'play'));
+    return this.mutate(this.post(apiPath('projects', projectId, 'jobs', jobId, 'play')), pipelineKeys(projectId));
   }
 
-  // Runners - optimized with batch processing
-  /** `force` skips the client cache, e.g. for an explicit refresh. */
+  // Runners
+  /**
+   * Admins get every runner (`runners/all`); for anyone else GitLab answers
+   * 403 (or 404) and the runners of the user's projects are listed instead.
+   * Other errors (401, 429, 5xx) are thrown: they are not a permission
+   * question and a fallback would only hide them. Details are fetched only for
+   * runners whose list entry lacks the fields the UI shows, at most
+   * REQUEST_CONCURRENCY at a time. `force` skips the client cache.
+   */
   async getRunners(page = 1, perPage = 20, options: { force?: boolean } = {}): Promise<Runner[]> {
     return cachedFetch(
       `gitlab:runners:${page}:${perPage}`,
       async () => {
+        let runners: Runner[];
         try {
-          // Try to get all runners (requires admin access)
-          const response = await this.api.get(apiPath('runners', 'all'), {
-            params: {
-              per_page: perPage,
-              page,
-            },
+          const response = await this.api.get<Runner[]>(apiPath('runners', 'all'), {
+            params: { per_page: perPage, page },
           });
-
-          // Fetch detailed information with concurrency limit (5 at a time)
-          const runners = response.data as Runner[];
-          const detailedRunners = await batchProcess(
-            runners,
-            async (runner) => {
-              try {
-                const detailResponse = await this.api.get(apiPath('runners', runner.id));
-                return detailResponse.data as Runner;
-              } catch {
-                return runner;
-              }
-            },
-            5
-          );
-
-          return detailedRunners.filter((r): r is Runner => r !== null);
-        } catch {
-          console.log('Admin access not available, fetching project runners...');
-
-          // Fallback: Get runners from limited projects with batch processing
-          try {
-            // Limit to 20 projects instead of 50
-            const projects = await this.getProjects(1, 20);
-
-            // Fetch runners from projects in batches of 5
-            const runnerSets = await batchProcess(
-              projects,
-              async (project) => {
-                try {
-                  const res = await this.api.get(apiPath('projects', project.id, 'runners'), {
-                    params: { per_page: 10 }
-                  });
-                  return res.data as Runner[];
-                } catch {
-                  return [];
-                }
-              },
-              5
-            );
-
-            // Deduplicate runners by ID
-            const runnersMap = new Map<number, Runner>();
-            runnerSets.flat().forEach((runner) => {
-              if (runner && !runnersMap.has(runner.id)) {
-                runnersMap.set(runner.id, runner);
-              }
-            });
-
-            // Limit unique runners and fetch details in batches
-            const uniqueRunners = Array.from(runnersMap.values()).slice(0, 30);
-            const detailedRunners = await batchProcess(
-              uniqueRunners,
-              async (runner) => {
-                try {
-                  const detailResponse = await this.api.get(apiPath('runners', runner.id));
-                  return detailResponse.data as Runner;
-                } catch {
-                  return runner;
-                }
-              },
-              5
-            );
-
-            return detailedRunners.filter((r): r is Runner => r !== null);
-          } catch (fallbackError) {
-            console.error('Failed to fetch runners from projects:', fallbackError);
-            return [];
-          }
+          runners = response.data;
+        } catch (error) {
+          if (!isPermissionError(error)) throw error;
+          runners = await this.getProjectRunners();
         }
+        return this.withRunnerDetails(runners);
       },
       CacheTTL.MEDIUM, // 2 minutes cache for runners
-      options.force
+      { force: options.force }
     );
+  }
+
+  /** Runners of the 20 most active projects, deduplicated, at most 30. */
+  private async getProjectRunners(): Promise<Runner[]> {
+    const projects = await this.getProjects(1, 20);
+    const runnerSets = await mapWithConcurrency(projects, REQUEST_CONCURRENCY, async (project) => {
+      try {
+        const res = await this.api.get<Runner[]>(apiPath('projects', project.id, 'runners'), {
+          params: { per_page: 10 },
+        });
+        return res.data;
+      } catch (error) {
+        // No maintainer access to this project's runners: skip it.
+        if (isPermissionError(error)) return [];
+        throw error;
+      }
+    });
+
+    const unique = new Map<number, Runner>();
+    for (const runner of runnerSets.flat()) {
+      if (runner && !unique.has(runner.id)) unique.set(runner.id, runner);
+    }
+    return Array.from(unique.values()).slice(0, 30);
+  }
+
+  private async withRunnerDetails(runners: Runner[]): Promise<Runner[]> {
+    return mapWithConcurrency(runners, REQUEST_CONCURRENCY, async (runner) => {
+      if (!needsRunnerDetails(runner)) return runner;
+      try {
+        const response = await this.api.get<Runner>(apiPath('runners', runner.id));
+        return response.data;
+      } catch (error) {
+        // Stop on auth/rate-limit errors; otherwise show the list entry.
+        const status = httpStatus(error);
+        if (status === 401 || status === 429) throw error;
+        return runner;
+      }
+    });
   }
 
   async getRunner(runnerId: number): Promise<Runner> {
@@ -822,10 +937,9 @@ class GitLabAPI {
   async getPipelineStats(): Promise<PipelineStats> {
     // Limit to 20 projects and 20 pipelines per project to reduce API calls
     const projects = await this.getProjects(1, 20);
-    const pipelinePromises = projects.map(project =>
-      this.getPipelines(project.id, 1, 20).catch(() => [])
+    const allPipelines = await mapWithConcurrency(projects, REQUEST_CONCURRENCY, (project) =>
+      this.getPipelines(project.id, 1, 20).catch((): Pipeline[] => [])
     );
-    const allPipelines = await Promise.all(pipelinePromises);
     const pipelines = allPipelines.flat();
 
     return {
@@ -856,10 +970,8 @@ class GitLabAPI {
       async () => {
         // Limit to 20 projects with batch processing
         const projects = await this.getProjects(1, 20);
-        const allArtifacts = await batchProcess(
-          projects,
-          (project) => this.getJobArtifacts(project.id, 1, 10).catch(() => []),
-          5 // 5 concurrent requests
+        const allArtifacts = await mapWithConcurrency(projects, REQUEST_CONCURRENCY, (project) =>
+          this.getJobArtifacts(project.id, 1, 10).catch((): JobArtifact[] => [])
         );
         return allArtifacts.flat().slice(0, 100); // Limit to 100 artifacts
       },
@@ -868,7 +980,10 @@ class GitLabAPI {
   }
 
   async deleteArtifacts(projectId: number, jobId: number): Promise<void> {
-    await this.delete(apiPath('projects', projectId, 'jobs', jobId, 'artifacts'));
+    await this.mutate(this.delete(apiPath('projects', projectId, 'jobs', jobId, 'artifacts')), [
+      'gitlab:artifacts:',
+      `gitlab:jobs:${projectId}:`,
+    ]);
   }
 
   // Container Registry
@@ -883,10 +998,8 @@ class GitLabAPI {
       async () => {
         // Limit to 20 projects with batch processing
         const projects = await this.getProjects(1, 20);
-        const allRepos = await batchProcess(
-          projects,
-          (project) => this.getContainerRepositories(project.id).catch(() => []),
-          5 // 5 concurrent requests
+        const allRepos = await mapWithConcurrency(projects, REQUEST_CONCURRENCY, (project) =>
+          this.getContainerRepositories(project.id).catch((): ContainerRepository[] => [])
         );
         return allRepos.flat();
       },
@@ -912,13 +1025,17 @@ class GitLabAPI {
     repositoryId: number,
     tagName: string
   ): Promise<void> {
-    await this.delete(
-      apiPath('projects', projectId, 'registry', 'repositories', repositoryId, 'tags', tagName)
+    await this.mutate(
+      this.delete(apiPath('projects', projectId, 'registry', 'repositories', repositoryId, 'tags', tagName)),
+      registryKeys(projectId, repositoryId)
     );
   }
 
   async deleteContainerRepository(projectId: number, repositoryId: number): Promise<void> {
-    await this.delete(apiPath('projects', projectId, 'registry', 'repositories', repositoryId));
+    await this.mutate(
+      this.delete(apiPath('projects', projectId, 'registry', 'repositories', repositoryId)),
+      registryKeys(projectId, repositoryId)
+    );
   }
 
   // CI/CD Insights
@@ -1334,30 +1451,68 @@ export function getGitLabAPI(): GitLabAPI {
   return gitlabApiInstance;
 }
 
-/**
- * Client for the GitLab proxy, after checking (via the masked GET /api/config)
- * that the current user has a GitLab token configured.
- */
-export async function getGitLabAPIAsync(): Promise<GitLabAPI> {
-  let tokenConfigured = false;
+// How long a "not configured" answer is trusted before /api/config is asked again.
+const CONFIG_RECHECK_MS = 5000;
+
+// Whether the user has a GitLab token. Only `true` is kept until reset; a
+// negative answer is re-checked after CONFIG_RECHECK_MS so a token saved in
+// another tab is picked up.
+let tokenConfigured = false;
+let configCheck: Promise<boolean> | null = null;
+let lastNegativeCheckAt: number | null = null;
+let configGeneration = 0;
+
+function forgetTokenConfigured(): void {
+  configGeneration++;
+  tokenConfigured = false;
+  configCheck = null;
+  lastNegativeCheckAt = null;
+}
+
+async function fetchTokenConfigured(): Promise<boolean> {
   try {
     const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store' });
-    if (response.ok) {
-      const config = (await response.json()) as { tokenConfigured?: unknown };
-      tokenConfigured = config.tokenConfigured === true;
-    }
+    if (!response.ok) return false;
+    const config = (await response.json()) as { tokenConfigured?: unknown };
+    return config.tokenConfigured === true;
   } catch {
-    tokenConfigured = false;
+    return false;
   }
+}
 
+/**
+ * Client for the GitLab proxy, after checking (via the masked GET /api/config)
+ * that the current user has a GitLab token configured. The check runs once:
+ * concurrent callers share the request and a positive answer is cached until
+ * resetGitLabAPI().
+ */
+export async function getGitLabAPIAsync(): Promise<GitLabAPI> {
   if (!tokenConfigured) {
-    throw new Error(GITLAB_NOT_CONFIGURED_MESSAGE);
+    if (!configCheck) {
+      if (lastNegativeCheckAt !== null && Date.now() - lastNegativeCheckAt < CONFIG_RECHECK_MS) {
+        throw new Error(GITLAB_NOT_CONFIGURED_MESSAGE);
+      }
+      const generation = configGeneration;
+      configCheck = fetchTokenConfigured().then((configured) => {
+        if (generation === configGeneration) {
+          tokenConfigured = configured;
+          lastNegativeCheckAt = configured ? null : Date.now();
+          configCheck = null;
+        }
+        return configured;
+      });
+    }
+    if (!(await configCheck)) {
+      throw new Error(GITLAB_NOT_CONFIGURED_MESSAGE);
+    }
   }
   return getGitLabAPI();
 }
 
+/** Drops the client and the cached "token configured" answer (settings save, logout, login). */
 export function resetGitLabAPI() {
   gitlabApiInstance = null;
+  forgetTokenConfigured();
 }
 
 export default GitLabAPI;

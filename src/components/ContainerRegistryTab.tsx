@@ -1,40 +1,92 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Trash2, Package, Clock, HardDrive, Tag, ChevronDown, ChevronRight, Copy, CheckCircle, Terminal, ExternalLink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Trash2, Package, Clock, HardDrive, Tag, ChevronDown, ChevronRight, Copy, Check, Terminal, ExternalLink } from 'lucide-react';
 import { useNotifications } from '@/hooks/useNotifications';
-import { getGitLabAPIAsync, ContainerRepository, ContainerTag } from '@/lib/gitlab-api';
+import { getGitLabAPIAsync, ContainerRepository, ContainerTag, Project } from '@/lib/gitlab-api';
 import { formatRelativeTime, formatBytes } from '@/lib/utils';
-import { useTheme } from '@/hooks/useTheme';
 import ConfirmDialog from './ConfirmDialog';
+
+/** Pull reference for a tag: GitLab's own `location`, else `<repo location>:<tag>`. */
+function tagPullRef(repo: ContainerRepository, tag: ContainerTag): string {
+  return tag.location || `${repo.location}:${tag.name}`;
+}
+
+/** Copy text, falling back to a hidden textarea where the async clipboard API is missing or refused. */
+async function writeClipboard(text: string): Promise<void> {
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch (error) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    let copied = false;
+    try {
+      copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+    } finally {
+      document.body.removeChild(textarea);
+    }
+    if (!copied) throw error;
+  }
+}
+
+const iconButton =
+  'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text disabled:opacity-50';
+const dangerIconButton =
+  'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gl-border-strong bg-gl-raised text-gl-danger hover:bg-gl-danger-bg disabled:opacity-50';
+
+interface ConfirmState {
+  isOpen: boolean;
+  title: string;
+  message: string;
+  onConfirm: () => void;
+}
 
 export default function ContainerRegistryTab() {
   const { notifyError, notifySuccess } = useNotifications();
-  const { theme, textPrimary, textSecondary, card } = useTheme();
   const [repositories, setRepositories] = useState<ContainerRepository[]>([]);
+  // project id -> project web URL, for links to the registry page on the right GitLab instance.
+  const [projectUrls, setProjectUrls] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [expandedRepos, setExpandedRepos] = useState<Set<number>>(new Set());
   const [loadingTags, setLoadingTags] = useState<Set<number>>(new Set());
   const [deletingRepoIds, setDeletingRepoIds] = useState<Set<number>>(new Set());
   const [deletingTags, setDeletingTags] = useState<Set<string>>(new Set());
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
-  const [confirmDialog, setConfirmDialog] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: string;
-    onConfirm: () => void;
-  }>({
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmState>({
     isOpen: false,
     title: '',
     message: '',
     onConfirm: () => {},
   });
 
-  const copyToClipboard = (text: string, type: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedCommand(text);
-    setTimeout(() => setCopiedCommand(null), 2000);
+  const closeConfirm = () => setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
 
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    []
+  );
+
+  const copyToClipboard = async (text: string, type: string) => {
+    try {
+      await writeClipboard(text);
+    } catch (error) {
+      console.error('Failed to copy to clipboard:', error);
+      notifyError('Copy Failed', `Could not copy to the clipboard. Copy it manually: ${text}`);
+      return;
+    }
+    setCopiedCommand(text);
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopiedCommand(null), 2000);
     notifySuccess('Copied!', `${type} command copied to clipboard`);
   };
 
@@ -44,8 +96,14 @@ export default function ContainerRegistryTab() {
     const loadRepositories = async () => {
       try {
         const api = await getGitLabAPIAsync();
-        const reposList = await api.getAllContainerRepositories();
-        if (!ignore) setRepositories(reposList);
+        // Same (cached) project page the registry listing is built from.
+        const projectsRequest = Promise.resolve()
+          .then(() => api.getProjects(1, 20))
+          .catch((): Project[] => []);
+        const [reposList, projects] = await Promise.all([api.getAllContainerRepositories(), projectsRequest]);
+        if (ignore) return;
+        setRepositories(reposList);
+        setProjectUrls(Object.fromEntries((projects ?? []).filter((p) => p.web_url).map((p) => [p.id, p.web_url])));
       } catch (error) {
         console.error('Failed to load container repositories:', error);
       } finally {
@@ -59,10 +117,8 @@ export default function ContainerRegistryTab() {
   }, []);
 
   const toggleRepository = async (repo: ContainerRepository) => {
-    const isExpanded = expandedRepos.has(repo.id);
-
-    if (isExpanded) {
-      setExpandedRepos(prev => {
+    if (expandedRepos.has(repo.id)) {
+      setExpandedRepos((prev) => {
         const next = new Set(prev);
         next.delete(repo.id);
         return next;
@@ -70,31 +126,50 @@ export default function ContainerRegistryTab() {
       return;
     }
 
-    if (!repo.tags || repo.tags.length === 0) {
-      setLoadingTags(prev => new Set(prev).add(repo.id));
-      try {
-        const api = await getGitLabAPIAsync();
-        const tags = await api.getContainerTags(repo.project_id, repo.id);
-        setRepositories(
-          repositories.map(r => (r.id === repo.id ? { ...r, tags } : r))
-        );
-      } catch (error) {
-        console.error('Failed to load tags:', error);
-      } finally {
-        setLoadingTags(prev => {
-          const next = new Set(prev);
-          next.delete(repo.id);
-          return next;
-        });
-      }
-    }
+    setExpandedRepos((prev) => new Set(prev).add(repo.id));
+    if (repo.tags && repo.tags.length > 0) return;
 
-    setExpandedRepos(prev => new Set(prev).add(repo.id));
+    setLoadingTags((prev) => new Set(prev).add(repo.id));
+    try {
+      const api = await getGitLabAPIAsync();
+      const tags = await api.getContainerTags(repo.project_id, repo.id);
+      // Functional update: several repositories may be loading tags at once.
+      setRepositories((prev) => prev.map((r) => (r.id === repo.id ? { ...r, tags } : r)));
+    } catch (error) {
+      console.error('Failed to load tags:', error);
+      notifyError('Load Failed', `Failed to load tags for "${repo.name}"`);
+    } finally {
+      setLoadingTags((prev) => {
+        const next = new Set(prev);
+        next.delete(repo.id);
+        return next;
+      });
+    }
+  };
+
+  const confirmDeleteRepository = async (repo: ContainerRepository) => {
+    closeConfirm();
+    setDeletingRepoIds((prev) => new Set(prev).add(repo.id));
+
+    try {
+      const api = await getGitLabAPIAsync();
+      await api.deleteContainerRepository(repo.project_id, repo.id);
+      setRepositories((prev) => prev.filter((r) => r.id !== repo.id));
+      notifySuccess('Repository Deleted', `Successfully deleted repository "${repo.name}"`);
+    } catch (error) {
+      console.error('Failed to delete repository:', error);
+      notifyError('Delete Failed', `Failed to delete repository "${repo.name}"`);
+    } finally {
+      setDeletingRepoIds((prev) => {
+        const next = new Set(prev);
+        next.delete(repo.id);
+        return next;
+      });
+    }
   };
 
   const handleDeleteRepository = (repo: ContainerRepository) => {
     if (deletingRepoIds.has(repo.id)) return;
-
     setConfirmDialog({
       isOpen: true,
       title: 'Delete Repository',
@@ -103,32 +178,36 @@ export default function ContainerRegistryTab() {
     });
   };
 
-  const confirmDeleteRepository = async (repo: ContainerRepository) => {
-    setConfirmDialog({ ...confirmDialog, isOpen: false });
-    setDeletingRepoIds(prev => new Set(prev).add(repo.id));
+  const confirmDeleteTag = async (repo: ContainerRepository, tag: ContainerTag) => {
+    const tagKey = `${repo.id}-${tag.name}`;
+    closeConfirm();
+    setDeletingTags((prev) => new Set(prev).add(tagKey));
 
     try {
       const api = await getGitLabAPIAsync();
-      await api.deleteContainerRepository(repo.project_id, repo.id);
-      setRepositories(repositories.filter(r => r.id !== repo.id));
-
-      notifySuccess('Repository Deleted', `Successfully deleted repository "${repo.name}"`);
+      await api.deleteContainerTag(repo.project_id, repo.id, tag.name);
+      setRepositories((prev) =>
+        prev.map((r) =>
+          r.id === repo.id
+            ? { ...r, tags: r.tags?.filter((t) => t.name !== tag.name), tags_count: Math.max(0, r.tags_count - 1) }
+            : r
+        )
+      );
+      notifySuccess('Tag Deleted', `Successfully deleted tag "${tag.name}"`);
     } catch (error) {
-      console.error('Failed to delete repository:', error);
-      notifyError('Delete Failed', `Failed to delete repository "${repo.name}"`);
+      console.error('Failed to delete tag:', error);
+      notifyError('Delete Failed', `Failed to delete tag "${tag.name}"`);
     } finally {
-      setDeletingRepoIds(prev => {
+      setDeletingTags((prev) => {
         const next = new Set(prev);
-        next.delete(repo.id);
+        next.delete(tagKey);
         return next;
       });
     }
   };
 
   const handleDeleteTag = (repo: ContainerRepository, tag: ContainerTag) => {
-    const tagKey = `${repo.id}-${tag.name}`;
-    if (deletingTags.has(tagKey)) return;
-
+    if (deletingTags.has(`${repo.id}-${tag.name}`)) return;
     setConfirmDialog({
       isOpen: true,
       title: 'Delete Tag',
@@ -137,45 +216,33 @@ export default function ContainerRegistryTab() {
     });
   };
 
-  const confirmDeleteTag = async (repo: ContainerRepository, tag: ContainerTag) => {
-    const tagKey = `${repo.id}-${tag.name}`;
-    setConfirmDialog({ ...confirmDialog, isOpen: false });
-    setDeletingTags(prev => new Set(prev).add(tagKey));
-
-    try {
-      const api = await getGitLabAPIAsync();
-      await api.deleteContainerTag(repo.project_id, repo.id, tag.name);
-
-      setRepositories(
-        repositories.map(r =>
-          r.id === repo.id
-            ? {
-                ...r,
-                tags: r.tags?.filter(t => t.name !== tag.name),
-                tags_count: r.tags_count - 1,
-              }
-            : r
-        )
-      );
-
-      notifySuccess('Tag Deleted', `Successfully deleted tag "${tag.name}"`);
-    } catch (error) {
-      console.error('Failed to delete tag:', error);
-      notifyError('Delete Failed', `Failed to delete tag "${tag.name}"`);
-    } finally {
-      setDeletingTags(prev => {
-        const next = new Set(prev);
-        next.delete(tagKey);
-        return next;
-      });
-    }
-  };
-
+  const renderCommand = (command: string, type: string) => (
+    <div className="flex items-center gap-2 rounded-md border border-gl-border bg-gl-subtle px-2 py-1 font-mono text-xs">
+      <Terminal className="h-3.5 w-3.5 shrink-0 text-gl-text-subtle" aria-hidden />
+      <span className="flex-1 truncate text-gl-text">{command}</span>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          copyToClipboard(command, type);
+        }}
+        className={iconButton}
+        title="Copy pull command"
+        aria-label="Copy pull command"
+      >
+        {copiedCommand === command ? (
+          <Check className="h-3.5 w-3.5 text-gl-success" aria-hidden />
+        ) : (
+          <Copy className="h-3.5 w-3.5" aria-hidden />
+        )}
+      </button>
+    </div>
+  );
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className={textSecondary}>Loading container registries...</div>
+      <div className="flex min-h-[400px] items-center justify-center">
+        <div className="text-gl-text-subtle">Loading container registries...</div>
       </div>
     );
   }
@@ -183,225 +250,143 @@ export default function ContainerRegistryTab() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className={`text-3xl font-bold mb-2 ${textPrimary}`}>Container Registry</h1>
-        <p className={textSecondary}>Docker container images from all projects</p>
+        <h1 className="text-2xl font-semibold text-gl-text">Container Registry</h1>
+        <p className="mt-1 text-gl-text-subtle">Docker container images from all projects</p>
       </div>
 
       {repositories.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className={`rounded-xl p-4 ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-blue-50 to-blue-100/50 border border-blue-200 shadow-xs'
-              : 'bg-linear-to-br from-blue-500/10 to-blue-600/5 border border-blue-500/20'
-          }`}>
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                theme === 'light' ? 'bg-blue-100' : 'bg-blue-500/20'
-              }`}>
-                <Package className="w-5 h-5 text-blue-500" />
-              </div>
-              <div>
-                <p className={`text-sm ${textSecondary}`}>Repositories</p>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{repositories.length}</p>
-              </div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+          <div className="flex items-center gap-3 rounded-lg border border-gl-border bg-gl-card p-4">
+            <Package className="h-5 w-5 text-gl-text-subtle" aria-hidden />
+            <div>
+              <p className="text-sm text-gl-text-subtle">Repositories</p>
+              <p className="tabular text-2xl font-semibold text-gl-text">{repositories.length}</p>
             </div>
           </div>
         </div>
       )}
 
       {repositories.length === 0 ? (
-        <div className={`rounded-xl p-12 text-center ${card} ${
-          theme === 'light' ? 'shadow-xs' : ''
-        }`}>
-          <Package className={`w-12 h-12 mx-auto mb-4 ${
-            theme === 'light' ? 'text-[#86868b]' : 'text-zinc-600'
-          }`} />
-          <h3 className={`font-semibold mb-2 ${textPrimary}`}>No Container Registries Found</h3>
-          <p className={textSecondary}>No container images available across your projects</p>
+        <div className="rounded-lg border border-gl-border bg-gl-card p-12 text-center">
+          <Package className="mx-auto mb-3 h-10 w-10 text-gl-text-muted" aria-hidden />
+          <h3 className="mb-1 font-semibold text-gl-text">No Container Registries Found</h3>
+          <p className="text-gl-text-subtle">No container images available across your projects</p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {repositories.map((repo) => (
-            <div
-              key={repo.id}
-              className={`rounded-xl overflow-hidden transition-all ${card} ${
-                theme === 'light' ? 'shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.08)]' : 'hover:border-zinc-700'
-              }`}
-            >
-              <div className="p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+        <ul className="divide-y divide-gl-border overflow-hidden rounded-lg border border-gl-border bg-gl-card">
+          {repositories.map((repo) => {
+            const expanded = expandedRepos.has(repo.id);
+            const projectUrl = projectUrls[repo.project_id];
+            return (
+              <li key={repo.id} data-testid={`repository-${repo.id}`}>
+                <div className="flex items-start justify-between gap-3 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
                       <button
+                        type="button"
                         onClick={() => toggleRepository(repo)}
-                        className={`transition-colors ${
-                          theme === 'light' ? 'text-[#86868b] hover:text-[#1d1d1f]' : 'text-zinc-400 hover:text-white'
-                        }`}
+                        aria-expanded={expanded}
+                        aria-label={expanded ? `Collapse ${repo.name}` : `Expand ${repo.name}`}
+                        className={iconButton}
                       >
-                        {expandedRepos.has(repo.id) ? (
-                          <ChevronDown className="w-4 h-4" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4" />
-                        )}
+                        {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                       </button>
-                      <Package className="w-4 h-4 text-blue-500" />
-                      <h3 className={`font-medium text-sm ${textPrimary}`}>{repo.name}</h3>
-                      <span className={`px-1.5 py-0.5 rounded text-xs ${
-                        theme === 'light' ? 'bg-[#f5f5f7] text-[#6e6e73] border border-[#d2d2d7]' : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
-                      }`}>
+                      <Package className="h-4 w-4 text-gl-text-subtle" aria-hidden />
+                      <h3 className="truncate font-semibold text-gl-text">{repo.name}</h3>
+                      <span
+                        className="tabular rounded-full border border-gl-border bg-gl-neutral-bg px-2 text-xs text-gl-text-subtle"
+                        title="Tags"
+                      >
                         {repo.tags_count}
                       </span>
                     </div>
-                    <p className={`text-xs ml-6 font-mono ${textSecondary}`}>{repo.path}</p>
-                    <div className={`flex items-center gap-3 text-xs ml-6 mt-1 ${textSecondary}`}>
-                      <div className="flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        <span>{formatRelativeTime(repo.created_at)}</span>
-                      </div>
+                    <div className="ml-9 mt-1 flex flex-wrap items-center gap-x-3 text-xs text-gl-text-subtle">
+                      <span className="font-mono">{repo.path}</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3" aria-hidden />
+                        <span className="tabular">{formatRelativeTime(repo.created_at)}</span>
+                      </span>
                     </div>
-
-                    {/* Docker Commands */}
-                    <div className="ml-6 mt-2 space-y-1">
-                      <div className={`flex items-center gap-2 text-xs font-mono p-2 rounded ${
-                        theme === 'light' ? 'bg-[#f5f5f7] border border-[#d2d2d7]' : 'bg-zinc-900 border border-zinc-800'
-                      }`}>
-                        <Terminal className="w-3 h-3 text-blue-500 shrink-0" />
-                        <span className={`flex-1 truncate ${textSecondary}`}>docker pull {repo.location}</span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            copyToClipboard(`docker pull ${repo.location}`, 'Pull');
-                          }}
-                          className={`p-1 rounded transition-colors ${
-                            theme === 'light' ? 'hover:bg-blue-100 text-blue-500' : 'hover:bg-blue-500/20 text-blue-400'
-                          }`}
-                          title="Copy pull command"
-                        >
-                          {copiedCommand === `docker pull ${repo.location}` ? (
-                            <CheckCircle className="w-3 h-3" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
+                    <div className="ml-9 mt-2">{renderCommand(`docker pull ${repo.location}`, 'Pull')}</div>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <a
-                      href={`${repo.location.split('/')[0]}//${repo.location.split('/').slice(1).join('/')}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`p-1.5 rounded transition-colors ${
-                        theme === 'light' ? 'hover:bg-blue-50 text-blue-500' : 'hover:bg-blue-500/10 text-blue-400'
-                      }`}
-                      title="View in GitLab"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                    {projectUrl && (
+                      <a
+                        href={`${projectUrl}/container_registry/${repo.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text"
+                        title="View in GitLab"
+                        aria-label="View in GitLab"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <ExternalLink className="h-4 w-4" aria-hidden />
+                      </a>
+                    )}
                     <button
+                      type="button"
                       onClick={() => handleDeleteRepository(repo)}
                       disabled={deletingRepoIds.has(repo.id)}
-                      className={`p-1.5 text-red-500 rounded transition-colors disabled:opacity-50 ${
-                        theme === 'light' ? 'hover:bg-red-50' : 'hover:bg-red-500/10'
-                      }`}
+                      className={dangerIconButton}
                       title="Delete repository"
+                      aria-label="Delete repository"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="h-4 w-4" aria-hidden />
                     </button>
                   </div>
                 </div>
-              </div>
 
-              {expandedRepos.has(repo.id) && (
-                <div className={`border-t ${
-                  theme === 'light' ? 'border-[#d2d2d7]/50 bg-[#f5f5f7]/30' : 'border-zinc-800 bg-zinc-950/50'
-                }`}>
-                  {loadingTags.has(repo.id) ? (
-                    <div className={`p-4 text-center text-xs ${textSecondary}`}>Loading tags...</div>
-                  ) : repo.tags && repo.tags.length > 0 ? (
-                    <div className={`divide-y ${
-                      theme === 'light' ? 'divide-[#d2d2d7]/50' : 'divide-zinc-800'
-                    }`}>
-                      {repo.tags.map((tag) => (
-                        <div
-                          key={tag.name}
-                          className={`p-3 transition-colors ${
-                            theme === 'light' ? 'hover:bg-white/50' : 'hover:bg-zinc-900/50'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="flex-1">
-                              <div className="flex items-center gap-2 mb-1">
-                                <Tag className="w-3.5 h-3.5 text-green-500" />
-                                <span className={`text-sm font-mono ${textPrimary}`}>{tag.name}</span>
-                              </div>
-                              <div className={`flex items-center gap-3 text-xs ml-5 ${textSecondary}`}>
-                                <div className="flex items-center gap-1">
-                                  <HardDrive className="w-3 h-3" />
-                                  <span>{formatBytes(tag.total_size)}</span>
+                {expanded && (
+                  <div className="border-t border-gl-border bg-gl-subtle">
+                    {loadingTags.has(repo.id) ? (
+                      <div className="p-4 text-center text-xs text-gl-text-subtle">Loading tags...</div>
+                    ) : repo.tags && repo.tags.length > 0 ? (
+                      <ul className="divide-y divide-gl-border">
+                        {repo.tags.map((tag) => (
+                          <li key={tag.name} className="px-4 py-3 pl-13">
+                            <div className="mb-2 flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <Tag className="h-3.5 w-3.5 text-gl-text-subtle" aria-hidden />
+                                  <span className="truncate font-mono text-sm text-gl-text">{tag.name}</span>
                                 </div>
-                                <div className="flex items-center gap-1">
-                                  <Clock className="w-3 h-3" />
-                                  <span>{formatRelativeTime(tag.created_at)}</span>
+                                <div className="ml-5 mt-0.5 flex items-center gap-3 text-xs text-gl-text-subtle">
+                                  <span className="inline-flex items-center gap-1">
+                                    <HardDrive className="h-3 w-3" aria-hidden />
+                                    <span className="tabular">{formatBytes(tag.total_size)}</span>
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Clock className="h-3 w-3" aria-hidden />
+                                    <span className="tabular">{formatRelativeTime(tag.created_at)}</span>
+                                  </span>
+                                  <span className="font-mono text-gl-text-muted">{tag.short_revision}</span>
                                 </div>
-                                <span className={`font-mono ${
-                                  theme === 'light' ? 'text-[#86868b]' : 'text-zinc-600'
-                                }`}>
-                                  {tag.short_revision}
-                                </span>
                               </div>
-                            </div>
-
-                            <button
-                              onClick={() => handleDeleteTag(repo, tag)}
-                              disabled={deletingTags.has(`${repo.id}-${tag.name}`)}
-                              className={`p-1.5 text-red-500 rounded transition-colors disabled:opacity-50 ${
-                                theme === 'light' ? 'hover:bg-red-50' : 'hover:bg-red-500/10'
-                              }`}
-                              title="Delete tag"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          {/* Tag Pull Command */}
-                          <div className="ml-5">
-                            <div className={`flex items-center gap-2 text-xs font-mono p-2 rounded ${
-                              theme === 'light' ? 'bg-white border border-[#d2d2d7]' : 'bg-zinc-900 border border-zinc-800'
-                            }`}>
-                              <Terminal className="w-3 h-3 text-green-500 shrink-0" />
-                              <span className={`flex-1 truncate ${textSecondary}`}>docker pull {repo.location}:{tag.name}</span>
                               <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  copyToClipboard(`docker pull ${repo.location}:${tag.name}`, 'Tag pull');
-                                }}
-                                className={`p-1 rounded transition-colors ${
-                                  theme === 'light' ? 'hover:bg-green-100 text-green-500' : 'hover:bg-green-500/20 text-green-400'
-                                }`}
-                                title="Copy pull command"
+                                type="button"
+                                onClick={() => handleDeleteTag(repo, tag)}
+                                disabled={deletingTags.has(`${repo.id}-${tag.name}`)}
+                                className={dangerIconButton}
+                                title="Delete tag"
+                                aria-label={`Delete tag ${tag.name}`}
                               >
-                                {copiedCommand === `docker pull ${repo.location}:${tag.name}` ? (
-                                  <CheckCircle className="w-3 h-3" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
+                                <Trash2 className="h-4 w-4" aria-hidden />
                               </button>
                             </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className={`p-4 text-center text-xs ${textSecondary}`}>No tags found</div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+                            <div className="ml-5">{renderCommand(`docker pull ${tagPullRef(repo, tag)}`, 'Tag pull')}</div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="p-4 text-center text-xs text-gl-text-subtle">No tags found</div>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       <ConfirmDialog
@@ -409,7 +394,7 @@ export default function ContainerRegistryTab() {
         title={confirmDialog.title}
         message={confirmDialog.message}
         onConfirm={confirmDialog.onConfirm}
-        onCancel={() => setConfirmDialog({ ...confirmDialog, isOpen: false })}
+        onCancel={closeConfirm}
         type="danger"
       />
     </div>

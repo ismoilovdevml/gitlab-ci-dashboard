@@ -1,57 +1,52 @@
-# Dependencies
+# Dependencies and build output (rebuilt in the image)
 node_modules
-npm-debug.log
-yarn-error.log
-
-# Next.js build (will be rebuilt in Docker)
 .next
 out
+build
+*.tsbuildinfo
+next-env.d.ts
 
-# Git
+# Version control and worktrees
 .git
 .gitignore
 .gitattributes
+.worktrees
+worktrees
 
-# Environment variables (should be passed at runtime)
+# Secrets: environment files are passed at runtime, never baked in
 .env
-.env.local
-.env.development
-.env.test
+.env.*
+*.pem
 
-# IDE
+# Tests and coverage
+coverage
+.nyc_output
+**/__tests__
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+jest.config.js
+jest.setup.js
+
+# Docs
+*.md
+docs
+
+# Editor, OS and tooling
 .vscode
 .idea
+.claude
 *.swp
 *.swo
 *.sublime*
-
-# Testing
-coverage
-.nyc_output
-*.test.ts
-*.test.tsx
-*.spec.ts
-*.spec.tsx
-__tests__
-jest.config.js
-
-# Documentation (if not needed in image)
-*.md
-!README.md
-docs
-
-# Misc
 .DS_Store
-*.log
 Thumbs.db
+*.log
 
-# Docker files (don't copy into image)
+# Container and CI files
 .dockerignore
 Dockerfile
 docker-compose*.yml
-
-# CI/CD (GitHub Actions not needed in container)
+docker-compose*.yaml
 .github
-
-# TypeScript cache
-*.tsbuildinfo

@@ -59,6 +59,7 @@ export const PROXY_ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'membership',
   'statistics',
   'simple',
+  'starred',
   'search',
   'status',
   'ref',

@@ -11,6 +11,7 @@ import { GitLabUrlError, normalizeGitLabBaseUrl } from '@/lib/gitlab/url';
 import { logger } from '@/lib/logger';
 import { requireCsrf } from '@/lib/csrf';
 import { formatValidationError, orgGitLabConnectionSchema } from '@/lib/validation';
+import { forbidUnlessOrgAdmin } from '@/lib/org/require-admin';
 
 // GET /api/gitlab — list GitLab connections for the org
 export async function GET() {
@@ -46,6 +47,9 @@ export async function POST(request: NextRequest) {
     if (!auth.organizationId) {
       return NextResponse.json({ error: 'No organization context' }, { status: 400 });
     }
+
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'GitLab connection change');
+    if (forbidden) return forbidden;
 
     let rawBody: unknown;
     try {
@@ -123,6 +127,9 @@ export async function DELETE(request: NextRequest) {
     if (!auth.organizationId) {
       return NextResponse.json({ error: 'No organization context' }, { status: 400 });
     }
+
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'GitLab connection delete');
+    if (forbidden) return forbidden;
 
     const { searchParams } = new URL(request.url);
     const configId = searchParams.get('id');

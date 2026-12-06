@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
-import { redis, cacheHelpers } from '@/lib/db/redis';
+import { redis } from '@/lib/db/redis';
 import { requireCsrf } from '@/lib/csrf';
 import { logger } from '@/lib/logger';
+import { forbidUnlessOrgAdmin } from '@/lib/org/require-admin';
+import { historyCachePrefix, invalidateHistoryCache } from '@/lib/notifications/history-cache';
 
-const HISTORY_CACHE_PREFIX = 'history:';
 const CACHE_TTL = 60; // 1 minute
-
-// History is per organization, so every cache key carries the org id.
-function orgCachePrefix(organizationId: string | null): string {
-  return `${HISTORY_CACHE_PREFIX}${organizationId ?? 'default'}:`;
-}
 
 // GET /api/history?limit=50&cursor=abc123&search=project&status=success&channel=telegram&startDate=2024-01-01&endDate=2024-12-31
 // Supports cursor-based pagination, search, and filters
@@ -35,7 +31,7 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(Math.max(isNaN(parsedLimit) ? 50 : parsedLimit, 1), 100);
 
     // Build cache key from query params
-    const cacheKey = `${orgCachePrefix(auth.organizationId)}${search || ''}_${status || ''}_${channel || ''}_${startDate || ''}_${endDate || ''}_${cursor || ''}_${limit}`;
+    const cacheKey = `${historyCachePrefix(auth.organizationId)}${search || ''}_${status || ''}_${channel || ''}_${startDate || ''}_${endDate || ''}_${cursor || ''}_${limit}`;
 
     // Try to get from cache
     try {
@@ -136,6 +132,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'Alert history write');
+    if (forbidden) return forbidden;
+
     const body = await request.json();
     const { projectName, pipelineId, status, channel, message, sent, error } = body;
 
@@ -158,12 +157,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // Clear cache on new entry using SCAN (non-blocking)
-    try {
-      await cacheHelpers.invalidate(`${orgCachePrefix(auth.organizationId)}*`);
-    } catch (cacheError) {
-      logger.warn('Cache clear failed', { error: cacheError });
-    }
+    await invalidateHistoryCache([auth.organizationId]);
 
     return NextResponse.json(entry);
   } catch (error) {
@@ -186,12 +180,15 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'Alert history delete');
+    if (forbidden) return forbidden;
+
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
 
     if (id) {
-      // Delete single entry
-      await db.alertHistory.delete({
+      // deleteMany: an id that is already gone (or in another org) is not an error.
+      await db.alertHistory.deleteMany({
         where: { id },
       });
     } else {
@@ -199,12 +196,7 @@ export async function DELETE(request: NextRequest) {
       await db.alertHistory.deleteMany();
     }
 
-    // Clear cache using SCAN (non-blocking)
-    try {
-      await cacheHelpers.invalidate(`${orgCachePrefix(auth.organizationId)}*`);
-    } catch (cacheError) {
-      logger.warn('Cache clear failed', { error: cacheError });
-    }
+    await invalidateHistoryCache([auth.organizationId]);
 
     return NextResponse.json({ success: true });
   } catch (error) {

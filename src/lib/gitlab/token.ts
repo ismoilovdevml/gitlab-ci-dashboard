@@ -8,6 +8,19 @@ const TOKEN_SALT = 'gitlab-ci-dashboard-token-v1';
 
 let legacyKeyWarned = false;
 
+// scrypt is deliberately slow (tens of ms of blocking CPU). The key only depends on the
+// secret, so derive it once per secret value instead of on every encrypt/decrypt.
+const derivedKeys = new Map<string, Buffer>();
+
+function deriveKey(secret: string): Buffer {
+  let key = derivedKeys.get(secret);
+  if (!key) {
+    key = scryptSync(secret, TOKEN_SALT, 32);
+    derivedKeys.set(secret, key);
+  }
+  return key;
+}
+
 function getTokenEncryptionKey(): Buffer | null {
   let secret = process.env.TOKEN_ENCRYPTION_KEY;
   if (!secret && process.env.LICENSE_ENCRYPTION_KEY) {
@@ -21,10 +34,15 @@ function getTokenEncryptionKey(): Buffer | null {
     }
   }
   if (!secret) return null;
-  return scryptSync(secret, TOKEN_SALT, 32);
+  return deriveKey(secret);
 }
 
-export function encryptToken(plaintext: string): string {
+/** Prefix of encrypted GitLab tokens. */
+const TOKEN_PREFIX = 'tok';
+/** Prefix of other encrypted secrets (alert channel bot tokens and webhook URLs). */
+const SECRET_PREFIX = 'sec';
+
+function encryptWithPrefix(plaintext: string, prefix: string): string {
   const key = getTokenEncryptionKey();
   if (!key) return plaintext;
 
@@ -35,20 +53,20 @@ export function encryptToken(plaintext: string): string {
   encrypted += cipher.final('hex');
   const authTag = cipher.getAuthTag();
 
-  return `tok:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted}`;
+  return `${prefix}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted}`;
 }
 
-export function decryptToken(stored: string): string {
-  if (!stored.startsWith('tok:')) return stored;
+function decryptWithPrefix(stored: string, prefix: string, what: string): string {
+  if (!stored.startsWith(`${prefix}:`)) return stored;
 
   const key = getTokenEncryptionKey();
   if (!key) {
-    throw new Error('TOKEN_ENCRYPTION_KEY required to decrypt stored GitLab token');
+    throw new Error(`TOKEN_ENCRYPTION_KEY required to decrypt stored ${what}`);
   }
 
   const parts = stored.split(':');
   if (parts.length !== 4) {
-    throw new Error('Invalid encrypted token format');
+    throw new Error(`Invalid encrypted ${what} format`);
   }
 
   const iv = Buffer.from(parts[1], 'hex');
@@ -62,6 +80,34 @@ export function decryptToken(stored: string): string {
   decrypted += decipher.final('utf8');
 
   return decrypted;
+}
+
+/** Encrypt a GitLab token (AES-256-GCM, `tok:` prefix). Plain text when no key is configured. */
+export function encryptToken(plaintext: string): string {
+  return encryptWithPrefix(plaintext, TOKEN_PREFIX);
+}
+
+/** Decrypt a stored GitLab token; values without the `tok:` prefix are returned as-is. */
+export function decryptToken(stored: string): string {
+  return decryptWithPrefix(stored, TOKEN_PREFIX, 'GitLab token');
+}
+
+/**
+ * Encrypt any other secret at rest with the same key (`sec:` prefix). Plain
+ * text when no key is configured, like encryptToken.
+ */
+export function encryptSecret(plaintext: string): string {
+  return encryptWithPrefix(plaintext, SECRET_PREFIX);
+}
+
+/** Whether a stored value was produced by encryptSecret. */
+export function isEncryptedSecret(stored: string): boolean {
+  return stored.startsWith(`${SECRET_PREFIX}:`);
+}
+
+/** Decrypt a value from encryptSecret; values without the `sec:` prefix are returned as-is. */
+export function decryptSecret(stored: string): string {
+  return decryptWithPrefix(stored, SECRET_PREFIX, 'secret');
 }
 
 /**

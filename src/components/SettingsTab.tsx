@@ -1,24 +1,109 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Settings, RefreshCw, Bell, Moon, Sun, Eye, EyeOff, Save, Lock, LogOut, Key, Info } from 'lucide-react';
+import { useState, useEffect, type ReactNode } from 'react';
+import { Settings, RefreshCw, Bell, Moon, Sun, Eye, EyeOff, Lock, LogOut, Info, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import axios from 'axios';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { useNotifications } from '@/hooks/useNotifications';
-import { useTheme } from '@/hooks/useTheme';
-import axios from 'axios';
-import { withCsrf, clearCsrfToken } from '@/lib/api/csrf-client';
-import { useRouter } from 'next/navigation';
+import { useLogout } from '@/hooks/useLogout';
+import { withCsrf } from '@/lib/api/csrf-client';
+import { invalidateCache, resetGitLabAPI } from '@/lib/gitlab-api';
+import { cn } from '@/lib/utils';
+import { buttonClass, inputClass } from '@/components/ui/button-classes';
+
+const REFRESH_INTERVALS = [
+  { value: 5000, label: '5 seconds' },
+  { value: 10000, label: '10 seconds' },
+  { value: 30000, label: '30 seconds' },
+  { value: 60000, label: '1 minute' },
+  { value: 300000, label: '5 minutes' },
+];
+
+const labelClass = 'block mb-1 text-sm font-semibold text-gl-text';
+
+function Section({ icon: Icon, title, description, children }: {
+  icon: LucideIcon;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="bg-gl-card border border-gl-border rounded-lg">
+      <header className="px-4 py-3 border-b border-gl-border">
+        <h2 className="flex items-center gap-2 text-base font-semibold text-gl-text">
+          <Icon className="w-4 h-4 text-gl-text-subtle" aria-hidden="true" />
+          {title}
+        </h2>
+        {description && <p className="mt-0.5 text-sm text-gl-text-subtle">{description}</p>}
+      </header>
+      <div className="p-4">{children}</div>
+    </section>
+  );
+}
+
+/** Pajamas toggle switch. */
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onChange}
+      className={cn(
+        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+        checked ? 'bg-gl-blue' : 'bg-gl-border-strong'
+      )}
+    >
+      <span
+        className={cn(
+          'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
+          checked ? 'translate-x-[18px]' : 'translate-x-0.5'
+        )}
+      />
+    </button>
+  );
+}
+
+function PasswordInput({ id, value, onChange, autoComplete, placeholder }: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+  placeholder?: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative">
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        className={cn(inputClass, 'pr-9')}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        className="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-md text-gl-text-muted hover:text-gl-text hover:bg-gl-hover"
+      >
+        {visible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+      </button>
+    </div>
+  );
+}
 
 export default function SettingsTab() {
-  const router = useRouter();
-  const {
-    theme: currentTheme,
-    setTheme,
-    setAutoRefresh: setStoreAutoRefresh,
-    setRefreshInterval: setStoreRefreshInterval,
-    setNotifyPipelineFailures: setStoreNotifyPipelineFailures,
-    setNotifyPipelineSuccess: setStoreNotifyPipelineSuccess,
-  } = useDashboardStore();
+  const handleLogout = useLogout();
+  const currentTheme = useDashboardStore((s) => s.theme);
+  const setTheme = useDashboardStore((s) => s.setTheme);
+  const setStoreAutoRefresh = useDashboardStore((s) => s.setAutoRefresh);
+  const setStoreRefreshInterval = useDashboardStore((s) => s.setRefreshInterval);
+  const setStoreNotifyPipelineFailures = useDashboardStore((s) => s.setNotifyPipelineFailures);
+  const setStoreNotifyPipelineSuccess = useDashboardStore((s) => s.setNotifyPipelineSuccess);
 
   // State
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -33,11 +118,8 @@ export default function SettingsTab() {
   const [confirmPassword, setConfirmPassword] = useState('');
 
   const { notifySuccess, notifyError, notifyInfo } = useNotifications();
-  const { theme, card, textPrimary, textSecondary } = useTheme();
 
   const [showToken, setShowToken] = useState(false);
-  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
-  const [showNewPassword, setShowNewPassword] = useState(false);
   const [localUrl, setLocalUrl] = useState('https://gitlab.com');
   const [localToken, setLocalToken] = useState('');
   const [saved, setSaved] = useState(false);
@@ -87,14 +169,6 @@ export default function SettingsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const refreshIntervals = [
-    { value: 5000, label: '5s' },
-    { value: 10000, label: '10s' },
-    { value: 30000, label: '30s' },
-    { value: 60000, label: '1m' },
-    { value: 300000, label: '5m' },
-  ];
-
   // The server tests the connection before saving; the browser never calls GitLab.
   // A blank token keeps the stored one (only accepted for the same GitLab host).
   const handleSaveGitLabConfig = async () => {
@@ -114,6 +188,11 @@ export default function SettingsTab() {
 
       setLocalToken('');
       setTokenConfigured(Boolean(response.data?.tokenConfigured));
+
+      // The GitLab host or token may have changed: drop the client and its cache
+      // so nothing keeps talking to the old instance before the reload.
+      resetGitLabAPI();
+      void invalidateCache();
 
       setStoreAutoRefresh(autoRefresh);
       setStoreRefreshInterval(refreshInterval);
@@ -183,16 +262,6 @@ export default function SettingsTab() {
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await withCsrf((headers) => axios.post('/api/auth/logout', null, { headers }));
-      clearCsrfToken();
-      router.push('/login');
-    } catch (error) {
-      console.error('Logout failed:', error);
-    }
-  };
-
   const handleThemeChange = (newTheme: 'dark' | 'light') => {
     setTheme(newTheme);
     notifyInfo('Theme Changed', `Switched to ${newTheme} theme`);
@@ -221,61 +290,48 @@ export default function SettingsTab() {
     }
   };
 
+  const passwordReady = Boolean(currentPassword && newPassword && confirmPassword);
+
   return (
-    <div className="h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-5">
-        <h1 className={`text-2xl font-bold ${textPrimary}`}>Settings</h1>
-        <div className="flex items-center gap-3">
-          <span className={`text-sm ${textSecondary}`}>{username}</span>
-          <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-            role === 'admin'
-              ? 'bg-orange-500/10 text-orange-500'
-              : 'bg-blue-500/10 text-blue-500'
-          }`}>
-            {role.toUpperCase()}
-          </span>
-          <button
-            onClick={handleLogout}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all text-sm font-medium ${
-              theme === 'light'
-                ? 'bg-red-50 text-red-600 hover:bg-red-100'
-                : 'bg-red-950 text-red-400 hover:bg-red-900'
-            }`}
-          >
-            <LogOut className="w-3.5 h-3.5" />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold text-gl-text">Settings</h1>
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-gl-text-subtle">{username}</span>
+          {role && (
+            <span
+              className={cn(
+                'rounded-full px-2 py-0.5 text-xs font-semibold',
+                role === 'admin' ? 'bg-gl-info-bg text-gl-info' : 'bg-gl-neutral-bg text-gl-neutral'
+              )}
+            >
+              {role}
+            </span>
+          )}
+          <button type="button" onClick={handleLogout} className={buttonClass('secondary')}>
+            <LogOut className="w-4 h-4" aria-hidden="true" />
             Logout
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Left Column */}
-        <div className="space-y-5">
-          {/* GitLab Configuration */}
-          <div className={`rounded-lg p-5 ${card}`}>
-            <div className="flex items-center gap-2 mb-4">
-              <Settings className="w-4 h-4 text-orange-500" />
-              <h3 className={`text-base font-semibold ${textPrimary}`}>GitLab Configuration</h3>
-            </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        <div className="space-y-4">
+          <Section icon={Settings} title="GitLab Configuration" description="The server tests the connection before saving.">
             <div className="space-y-3">
               <div>
-                <label htmlFor="gitlab-url" className={`text-xs ${textSecondary} mb-1.5 block`}>GitLab URL</label>
+                <label htmlFor="gitlab-url" className={labelClass}>GitLab URL</label>
                 <input
                   id="gitlab-url"
                   type="text"
                   value={localUrl}
                   onChange={(e) => setLocalUrl(e.target.value)}
                   placeholder="https://gitlab.com"
-                  className={`w-full px-3 py-2 rounded-lg border text-sm ${
-                    theme === 'light'
-                      ? 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-                      : 'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500'
-                  } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label htmlFor="gitlab-token" className={`text-xs ${textSecondary} mb-1.5 block`}>Access Token</label>
+                <label htmlFor="gitlab-token" className={labelClass}>Access Token</label>
                 <div className="relative">
                   <input
                     id="gitlab-token"
@@ -284,19 +340,15 @@ export default function SettingsTab() {
                     onChange={(e) => setLocalToken(e.target.value)}
                     autoComplete="off"
                     placeholder={tokenConfigured ? 'Saved (leave blank to keep)' : 'glpat-xxxxxxxxxxxxx'}
-                    className={`w-full px-3 py-2 pr-9 rounded-lg border font-mono text-sm ${
-                      theme === 'light'
-                        ? 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-                        : 'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500'
-                    } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
+                    className={cn(inputClass, 'pr-9 font-mono')}
                   />
                   <button
                     type="button"
                     aria-label={showToken ? 'Hide token' : 'Show token'}
                     onClick={() => setShowToken(!showToken)}
-                    className={`absolute right-2 top-1/2 -translate-y-1/2 ${textSecondary}`}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-md text-gl-text-muted hover:text-gl-text hover:bg-gl-hover"
                   >
-                    {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -304,258 +356,161 @@ export default function SettingsTab() {
                 onClick={handleSaveGitLabConfig}
                 type="button"
                 disabled={!canSaveGitLab}
-                className={`w-full flex items-center justify-center gap-2 px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition-all text-sm font-medium ${
-                  !canSaveGitLab && 'opacity-50 cursor-not-allowed'
-                }`}
+                className={buttonClass('primary')}
               >
-                {testing ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Testing...
-                  </>
-                ) : saved ? (
-                  <>
-                    <Save className="w-3.5 h-3.5" />
-                    Saved!
-                  </>
-                ) : (
-                  <>
-                    <Save className="w-3.5 h-3.5" />
-                    Test & Save
-                  </>
-                )}
+                {testing && <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                {testing ? 'Testing...' : saved ? 'Saved' : 'Test & Save'}
               </button>
             </div>
-          </div>
+          </Section>
 
-          {/* Change Password */}
-          <div className={`rounded-lg p-5 ${card}`}>
-            <div className="flex items-center gap-2 mb-4">
-              <Lock className="w-4 h-4 text-red-500" />
-              <h3 className={`text-base font-semibold ${textPrimary}`}>Change Password</h3>
-            </div>
+          <Section icon={Lock} title="Change Password">
             <div className="space-y-3">
-              <div className="relative">
-                <input
-                  type={showCurrentPassword ? 'text' : 'password'}
+              <div>
+                <label htmlFor="current-password" className={labelClass}>Current password</label>
+                <PasswordInput
+                  id="current-password"
                   value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="Current password"
-                  className={`w-full px-3 py-2 pr-9 rounded-lg border text-sm ${
-                    theme === 'light'
-                      ? 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-                      : 'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500'
-                  } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
+                  onChange={setCurrentPassword}
+                  autoComplete="current-password"
                 />
-                <button
-                  onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 ${textSecondary}`}
-                >
-                  {showCurrentPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
               </div>
-              <div className="relative">
-                <input
-                  type={showNewPassword ? 'text' : 'password'}
+              <div>
+                <label htmlFor="new-password" className={labelClass}>New password</label>
+                <PasswordInput
+                  id="new-password"
                   value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="New password (min 8 characters)"
-                  className={`w-full px-3 py-2 pr-9 rounded-lg border text-sm ${
-                    theme === 'light'
-                      ? 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-                      : 'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500'
-                  } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
+                  onChange={setNewPassword}
+                  autoComplete="new-password"
+                  placeholder="At least 8 characters"
                 />
-                <button
-                  onClick={() => setShowNewPassword(!showNewPassword)}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 ${textSecondary}`}
-                >
-                  {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
               </div>
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Confirm new password"
-                className={`w-full px-3 py-2 rounded-lg border text-sm ${
-                  theme === 'light'
-                    ? 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-                    : 'bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500'
-                } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
-              />
+              <div>
+                <label htmlFor="confirm-password" className={labelClass}>Confirm new password</label>
+                <input
+                  id="confirm-password"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+              </div>
               <button
+                type="button"
                 onClick={handleChangePassword}
-                disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}
-                className={`w-full flex items-center justify-center gap-2 px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-all text-sm font-medium ${
-                  (changingPassword || !currentPassword || !newPassword || !confirmPassword) && 'opacity-50 cursor-not-allowed'
-                }`}
+                disabled={changingPassword || !passwordReady}
+                className={buttonClass('primary')}
               >
-                {changingPassword ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Changing...
-                  </>
-                ) : (
-                  <>
-                    <Key className="w-3.5 h-3.5" />
-                    Change Password
-                  </>
-                )}
+                {changingPassword && <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                {changingPassword ? 'Changing...' : 'Change Password'}
               </button>
             </div>
-          </div>
+          </Section>
         </div>
 
-        {/* Right Column */}
-        <div className="space-y-5">
-          {/* Preferences */}
-          <div className={`rounded-lg p-5 ${card}`}>
-            <div className="flex items-center gap-2 mb-4">
-              <Settings className="w-4 h-4 text-blue-500" />
-              <h3 className={`text-base font-semibold ${textPrimary}`}>Preferences</h3>
-            </div>
+        <div className="space-y-4">
+          <Section icon={SlidersHorizontal} title="Preferences">
             <div className="space-y-4">
-              {/* Theme */}
               <div>
-                <label className={`text-xs ${textSecondary} mb-2 block`}>Theme</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => handleThemeChange('dark')}
-                    className={`px-3 py-2 rounded-lg border text-sm font-medium transition-all ${
-                      currentTheme === 'dark'
-                        ? 'bg-orange-500 text-white border-orange-500'
-                        : theme === 'light'
-                        ? 'bg-white border-gray-200 text-gray-700 hover:border-gray-300'
-                        : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:border-zinc-600'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5 inline mr-1.5" />
-                    Dark
-                  </button>
-                  <button
-                    onClick={() => handleThemeChange('light')}
-                    className={`px-3 py-2 rounded-lg border text-sm font-medium transition-all ${
-                      currentTheme === 'light'
-                        ? 'bg-orange-500 text-white border-orange-500'
-                        : theme === 'light'
-                        ? 'bg-white border-gray-200 text-gray-700 hover:border-gray-300'
-                        : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:border-zinc-600'
-                    }`}
-                  >
-                    <Sun className="w-3.5 h-3.5 inline mr-1.5" />
-                    Light
-                  </button>
+                <span className={labelClass} id="theme-label">Theme</span>
+                <div role="group" aria-labelledby="theme-label" className="inline-flex rounded-md">
+                  {([
+                    { value: 'light', label: 'Light', icon: Sun },
+                    { value: 'dark', label: 'Dark', icon: Moon },
+                  ] as const).map(({ value, label, icon: Icon }, i) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => handleThemeChange(value)}
+                      aria-pressed={currentTheme === value}
+                      className={cn(
+                        buttonClass('secondary'),
+                        i === 0 ? 'rounded-r-none' : '-ml-px rounded-l-none',
+                        currentTheme === value && 'bg-gl-selected font-semibold'
+                      )}
+                    >
+                      <Icon className="w-4 h-4" aria-hidden="true" />
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Auto Refresh */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className={`text-xs ${textSecondary}`}>Auto Refresh</label>
-                  <button
-                    onClick={handleAutoRefreshToggle}
-                    className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                      autoRefresh ? 'bg-orange-500' : theme === 'light' ? 'bg-gray-300' : 'bg-zinc-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        autoRefresh ? 'translate-x-5' : 'translate-x-0.5'
-                      }`}
-                    />
-                  </button>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-gl-text">Auto Refresh</p>
+                    <p className="text-sm text-gl-text-subtle">Reload dashboard data in the background</p>
+                  </div>
+                  <Toggle checked={autoRefresh} onChange={handleAutoRefreshToggle} label="Auto Refresh" />
                 </div>
                 {autoRefresh && (
-                  <select
-                    value={refreshInterval}
-                    onChange={(e) => {
-                      const newValue = Number(e.target.value);
-                      setRefreshInterval(newValue);
-                      setStoreRefreshInterval(newValue); // Save to Zustand store (will trigger database save)
-                    }}
-                    className={`w-full px-3 py-2 rounded-lg border text-sm ${
-                      theme === 'light'
-                        ? 'bg-white border-gray-200 text-gray-900'
-                        : 'bg-zinc-900 border-zinc-700 text-white'
-                    } focus:outline-hidden focus:ring-2 focus:ring-orange-500/20`}
-                  >
-                    {refreshIntervals.map((interval) => (
-                      <option key={interval.value} value={interval.value}>
-                        {interval.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <label htmlFor="refresh-interval" className={labelClass}>Refresh interval</label>
+                    <select
+                      id="refresh-interval"
+                      value={refreshInterval}
+                      onChange={(e) => {
+                        const newValue = Number(e.target.value);
+                        setRefreshInterval(newValue);
+                        setStoreRefreshInterval(newValue); // saved to the database by useUserPreferences
+                      }}
+                      className={inputClass}
+                    >
+                      {REFRESH_INTERVALS.map((interval) => (
+                        <option key={interval.value} value={interval.value}>
+                          {interval.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
               </div>
             </div>
-          </div>
+          </Section>
 
-          {/* Notifications */}
-          <div className={`rounded-lg p-5 ${card}`}>
-            <div className="flex items-center gap-2 mb-4">
-              <Bell className="w-4 h-4 text-green-500" />
-              <h3 className={`text-base font-semibold ${textPrimary}`}>Notifications</h3>
-            </div>
+          <Section icon={Bell} title="Notifications">
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className={`text-sm font-medium ${textPrimary}`}>Pipeline Failures</p>
-                  <p className={`text-xs ${textSecondary}`}>Get notified when pipelines fail</p>
+                  <p className="text-sm font-semibold text-gl-text">Pipeline Failures</p>
+                  <p className="text-sm text-gl-text-subtle">Get notified when pipelines fail</p>
                 </div>
-                <button
-                  onClick={() => handleNotificationToggle('failure')}
-                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                    notifyPipelineFailures ? 'bg-orange-500' : theme === 'light' ? 'bg-gray-300' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      notifyPipelineFailures ? 'translate-x-5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
+                <Toggle
+                  checked={notifyPipelineFailures}
+                  onChange={() => handleNotificationToggle('failure')}
+                  label="Pipeline Failures"
+                />
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className={`text-sm font-medium ${textPrimary}`}>Pipeline Success</p>
-                  <p className={`text-xs ${textSecondary}`}>Get notified when pipelines succeed</p>
+                  <p className="text-sm font-semibold text-gl-text">Pipeline Success</p>
+                  <p className="text-sm text-gl-text-subtle">Get notified when pipelines succeed</p>
                 </div>
-                <button
-                  onClick={() => handleNotificationToggle('success')}
-                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                    notifyPipelineSuccess ? 'bg-orange-500' : theme === 'light' ? 'bg-gray-300' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      notifyPipelineSuccess ? 'translate-x-5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
+                <Toggle
+                  checked={notifyPipelineSuccess}
+                  onChange={() => handleNotificationToggle('success')}
+                  label="Pipeline Success"
+                />
               </div>
             </div>
-          </div>
+          </Section>
 
-          {/* About */}
-          <div className={`rounded-lg p-5 ${card}`}>
-            <div className="flex items-center gap-2 mb-3">
-              <Info className="w-4 h-4 text-purple-500" />
-              <h3 className={`text-base font-semibold ${textPrimary}`}>About</h3>
-            </div>
-            <div className="space-y-2">
+          <Section icon={Info} title="About">
+            <dl className="space-y-2 text-sm">
               <div className="flex items-center justify-between">
-                <span className={`text-xs ${textSecondary}`}>Product</span>
-                <span className={`text-sm font-medium ${textPrimary}`}>GitLab CI/CD Dashboard</span>
+                <dt className="text-gl-text-subtle">Product</dt>
+                <dd className="font-semibold text-gl-text">GitLab CI/CD Dashboard</dd>
               </div>
               {appVersion && (
                 <div className="flex items-center justify-between">
-                  <span className={`text-xs ${textSecondary}`}>Version</span>
-                  <span className={`text-sm font-medium ${textPrimary}`}>v{appVersion}</span>
+                  <dt className="text-gl-text-subtle">Version</dt>
+                  <dd className="font-semibold text-gl-text tabular">v{appVersion}</dd>
                 </div>
               )}
-            </div>
-          </div>
+            </dl>
+          </Section>
         </div>
       </div>
     </div>

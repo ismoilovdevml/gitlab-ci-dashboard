@@ -5,10 +5,15 @@ import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { rateLimit } from '@/lib/rate-limit';
 import { csrfRequest, REJECTED_MODES, TEST_SESSION_SECRET } from '@/lib/testing/csrf';
 import { startMockWebhookServer, type MockWebhookServer } from '@/lib/notifications/testing/mock-webhook-server';
+import { checkOrgAccess } from '@/lib/org/scope';
 import { POST } from '../route';
 
 jest.mock('@/lib/db/scoped-prisma', () => ({
   getOrgPrisma: jest.fn(),
+}));
+
+jest.mock('@/lib/org/scope', () => ({
+  checkOrgAccess: jest.fn(),
 }));
 
 jest.mock('@/lib/rate-limit', () => ({
@@ -18,6 +23,7 @@ jest.mock('@/lib/rate-limit', () => ({
 const mockGetOrgPrisma = getOrgPrisma as jest.Mock;
 const mockRateLimit = rateLimit as jest.Mock;
 const mockFindFirst = jest.fn();
+const mockCheckOrgAccess = checkOrgAccess as jest.Mock;
 
 const ENDPOINT = 'http://localhost/api/channels/test';
 const BOT_TOKEN = '987654:telegram-bot-secret';
@@ -39,12 +45,19 @@ describe('POST /api/channels/test', () => {
 
   beforeAll(() => {
     process.env.SESSION_SECRET = TEST_SESSION_SECRET;
+    // The mock chat server listens on 127.0.0.1, like an intranet Mattermost.
+    process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS = 'true';
+  });
+
+  afterAll(() => {
+    delete process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS;
   });
 
   beforeEach(async () => {
     jest.clearAllMocks();
     server = await startMockWebhookServer();
     signedIn();
+    mockCheckOrgAccess.mockResolvedValue(true);
     mockRateLimit.mockResolvedValue({ success: true, remaining: 4, reset: 0 });
     logSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
       jest.spyOn(console, level).mockImplementation(() => undefined)
@@ -101,7 +114,7 @@ describe('POST /api/channels/test', () => {
     expect(server.requests[0].path).toBe('/services/T/B/X');
     expect(server.requests[0].body).toMatchObject({
       text: '✅ Test notification',
-      blocks: [expect.anything(), { elements: [{ url: 'http://localhost' }] }],
+      blocks: [expect.anything(), { elements: [{ url: 'http://localhost/' }] }],
     });
   });
 
@@ -160,5 +173,42 @@ describe('POST /api/channels/test', () => {
     expect(res.status).toBe(429);
     expect(mockRateLimit).toHaveBeenCalledWith('channel-test:user-1', { limit: 5, window: 60 });
     expect(mockFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 to an organization member who is not an admin and sends nothing', async () => {
+    mockCheckOrgAccess.mockResolvedValue(false);
+    mockFindFirst.mockResolvedValue({ id: 'c1', type: 'slack', config: { webhookUrl: server.url() } });
+
+    const res = await post({ type: 'slack' });
+
+    expect(res.status).toBe(403);
+    expect(mockCheckOrgAccess).toHaveBeenCalledWith('user-1', 'org-a', ['owner', 'admin']);
+    expect(mockFindFirst).not.toHaveBeenCalled();
+    expect(mockRateLimit).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it('returns 403 to a non-admin user without an organization', async () => {
+    mockGetOrgPrisma.mockResolvedValue({
+      db: { alertChannel: { findFirst: mockFindFirst } },
+      auth: { user: { id: 'user-1', role: 'viewer' }, organizationId: null },
+    });
+
+    expect((await post({ type: 'slack' })).status).toBe(403);
+  });
+
+  it('refuses a saved URL on a private network unless ALLOW_PRIVATE_WEBHOOK_TARGETS is set', async () => {
+    delete process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS;
+    try {
+      mockFindFirst.mockResolvedValue({ id: 'c1', type: 'slack', config: { webhookUrl: server.url('/x') } });
+
+      const res = await post({ type: 'slack' });
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/private or local network/);
+      expect(server.requests).toHaveLength(0);
+    } finally {
+      process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS = 'true';
+    }
   });
 });

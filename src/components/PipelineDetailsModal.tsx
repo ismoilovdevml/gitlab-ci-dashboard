@@ -1,36 +1,60 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
-import { X, ExternalLink, Clock, GitCommit, PlayCircle, RotateCw, XCircle, GitBranch, User, Timer, CheckCircle2, Activity } from 'lucide-react';
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { X, ExternalLink, GitCommit, RotateCw, XCircle, GitBranch, User, Timer, Layers, Loader2 } from 'lucide-react';
 import { Pipeline, Job } from '@/lib/gitlab-api';
 import { getGitLabAPIAsync } from '@/lib/gitlab-api';
-import { useDashboardStore } from '@/store/dashboard-store';
-import { getStatusColor, getStatusIcon, formatDuration, formatRelativeTime, formatPercentage } from '@/lib/utils';
-import LogViewer from './LogViewer';
+import { formatDuration, formatRelativeTime, formatPercentage } from '@/lib/utils';
 import PipelineVisualization from './PipelineVisualization';
+import { StatusBadge } from './ui/StatusBadge';
 import { useNotifications } from '@/hooks/useNotifications';
-import { useTheme } from '@/hooks/useTheme';
+import { useJobLog } from '@/hooks/useJobLog';
+
+const LogViewer = lazy(() => import('./LogViewer'));
 
 interface PipelineDetailsModalProps {
   pipeline: Pipeline;
   projectId: number;
   onClose: () => void;
+  /** Called with the refetched pipeline after a retry or cancel. */
+  onPipelineChange?: (pipeline: Pipeline) => void;
 }
 
-export default function PipelineDetailsModal({ pipeline, projectId, onClose }: PipelineDetailsModalProps) {
-  const {  } = useDashboardStore();
+const iconButton =
+  'inline-flex h-8 w-8 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus';
+
+function Stat({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
+  return (
+    <div className="rounded-lg border border-gl-border bg-gl-card px-4 py-3">
+      <p className="text-xs text-gl-text-subtle">{label}</p>
+      <p className={`tabular mt-1 text-2xl font-semibold ${tone ?? 'text-gl-text'}`}>{value}</p>
+    </div>
+  );
+}
+
+export default function PipelineDetailsModal({ pipeline: initialPipeline, projectId, onClose, onPipelineChange }: PipelineDetailsModalProps) {
   const { notifySuccess, notifyError } = useNotifications();
-  const { theme, surface, textPrimary, textSecondary } = useTheme();
+  // The pipeline as refetched after an action; the prop is used until then.
+  const [refetched, setRefetched] = useState<Pipeline | null>(null);
+  const pipeline = refetched && refetched.id === initialPipeline.id ? refetched : initialPipeline;
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-  const [logs, setLogs] = useState('');
+  const [busy, setBusy] = useState(false);
   // Id of the pipeline whose jobs are loaded; null while a reload is in flight.
   const [loadedPipelineId, setLoadedPipelineId] = useState<number | null>(null);
   const loading = loadedPipelineId !== pipeline.id;
 
+  // The only poller for the open job log.
+  const jobLog = useJobLog({
+    projectId,
+    jobId: selectedJob?.id ?? null,
+    status: selectedJob?.status,
+    active: selectedJob !== null,
+  });
+
   useEffect(() => {
     let ignore = false;
-    const pipelineId = pipeline.id;
+    const pipelineId = initialPipeline.id;
     getGitLabAPIAsync()
       .then((api) => api.getPipelineJobs(projectId, pipelineId))
       .then((jobsList) => {
@@ -45,10 +69,10 @@ export default function PipelineDetailsModal({ pipeline, projectId, onClose }: P
     return () => {
       ignore = true;
     };
-  }, [projectId, pipeline.id]);
+  }, [projectId, initialPipeline.id]);
 
-  const loadJobs = async () => {
-    const pipelineId = pipeline.id;
+  const loadJobs = useCallback(async () => {
+    const pipelineId = initialPipeline.id;
     try {
       setLoadedPipelineId(null);
       const api = await getGitLabAPIAsync();
@@ -59,379 +83,238 @@ export default function PipelineDetailsModal({ pipeline, projectId, onClose }: P
     } finally {
       setLoadedPipelineId(pipelineId);
     }
-  };
+  }, [projectId, initialPipeline.id]);
 
-  const loadJobLogs = async (job: Job) => {
+  /** Refetch the pipeline and its jobs after an action instead of reloading the page. */
+  const refresh = useCallback(async () => {
     try {
-      setSelectedJob(job);
       const api = await getGitLabAPIAsync();
-      const jobLogs = await api.getJobTrace(projectId, job.id);
-      setLogs(jobLogs);
+      const fresh = await api.getPipeline(projectId, initialPipeline.id);
+      setRefetched(fresh);
+      onPipelineChange?.(fresh);
     } catch (error) {
-      console.error('Failed to load logs:', error);
-      setLogs('Failed to load logs');
+      console.error('Failed to refresh pipeline:', error);
     }
-  };
+    await loadJobs();
+  }, [projectId, initialPipeline.id, onPipelineChange, loadJobs]);
 
-  const refreshJobLogs = async () => {
-    if (selectedJob) {
-      try {
-        const api = await getGitLabAPIAsync();
-        const jobLogs = await api.getJobTrace(projectId, selectedJob.id);
-        setLogs(jobLogs);
-      } catch (error) {
-        console.error('Failed to refresh logs:', error);
-      }
-    }
-  };
-
-  const handleRetryPipeline = async () => {
+  const runPipelineAction = async (action: 'retryPipeline' | 'cancelPipeline') => {
+    const verb = action === 'retryPipeline' ? 'retry' : 'cancel';
+    setBusy(true);
     try {
       const api = await getGitLabAPIAsync();
-      await api.retryPipeline(projectId, pipeline.id);
-      window.location.reload();
+      await api[action](projectId, pipeline.id);
+      notifySuccess(
+        action === 'retryPipeline' ? 'Pipeline Retrying' : 'Pipeline Canceled',
+        `Pipeline #${pipeline.id} ${action === 'retryPipeline' ? 'is being retried' : 'has been canceled'}`,
+      );
+      await refresh();
     } catch (error) {
-      console.error('Failed to retry pipeline:', error);
+      console.error(`Failed to ${verb} pipeline:`, error);
+      notifyError(verb === 'retry' ? 'Retry Failed' : 'Cancel Failed', `Failed to ${verb} pipeline #${pipeline.id}`);
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleCancelPipeline = async () => {
+  const runJobAction = async (
+    job: Job,
+    action: 'retryJob' | 'playJob' | 'cancelJob',
+    done: [string, string],
+    fail: [string, string],
+  ) => {
     try {
       const api = await getGitLabAPIAsync();
-      await api.cancelPipeline(projectId, pipeline.id);
-      window.location.reload();
-    } catch (error) {
-      console.error('Failed to cancel pipeline:', error);
-    }
-  };
-
-  const handleRetryJob = async (job: Job) => {
-    try {
-      const api = await getGitLabAPIAsync();
-      await api.retryJob(projectId, job.id);
-      notifySuccess('Job Retrying', `Job "${job.name}" is being retried`);
+      await api[action](projectId, job.id);
+      notifySuccess(done[0], done[1]);
       loadJobs();
     } catch (error) {
-      console.error('Failed to retry job:', error);
-      notifyError('Retry Failed', `Failed to retry job "${job.name}"`);
+      console.error(`Failed to run ${action}:`, error);
+      notifyError(fail[0], fail[1]);
     }
   };
 
-  const handlePlayJob = async (job: Job) => {
-    try {
-      const api = await getGitLabAPIAsync();
-      await api.playJob(projectId, job.id);
-      notifySuccess('Job Started', `Job "${job.name}" has been started`);
-      loadJobs();
-    } catch (error) {
-      console.error('Failed to start job:', error);
-      notifyError('Start Failed', `Failed to start job "${job.name}"`);
-    }
+  const handleRetryJob = (job: Job) =>
+    runJobAction(job, 'retryJob', ['Job Retrying', `Job "${job.name}" is being retried`], ['Retry Failed', `Failed to retry job "${job.name}"`]);
+  const handlePlayJob = (job: Job) =>
+    runJobAction(job, 'playJob', ['Job Started', `Job "${job.name}" has been started`], ['Start Failed', `Failed to start job "${job.name}"`]);
+  const handleCancelJob = (job: Job) =>
+    runJobAction(job, 'cancelJob', ['Job Canceled', `Job "${job.name}" has been canceled`], ['Cancel Failed', `Failed to cancel job "${job.name}"`]);
+
+  const closeLog = () => {
+    setSelectedJob(null);
+    jobLog.reset();
   };
 
-  const handleCancelJob = async (job: Job) => {
-    try {
-      const api = await getGitLabAPIAsync();
-      await api.cancelJob(projectId, job.id);
-      notifySuccess('Job Canceled', `Job "${job.name}" has been canceled`);
-      loadJobs();
-    } catch (error) {
-      console.error('Failed to cancel job:', error);
-      notifyError('Cancel Failed', `Failed to cancel job "${job.name}"`);
-    }
-  };
-
-  // Calculate pipeline duration if not provided
   const pipelineDuration = useMemo(() => {
     if (pipeline.duration) return pipeline.duration;
-
-    // Calculate from started_at and finished_at if available
     if (pipeline.started_at && pipeline.finished_at) {
       const start = new Date(pipeline.started_at).getTime();
       const end = new Date(pipeline.finished_at).getTime();
-      return Math.floor((end - start) / 1000); // Convert to seconds
+      return Math.floor((end - start) / 1000);
     }
-
-    // Fall back to sum of job durations
     const totalJobDuration = jobs.reduce((sum, job) => sum + (job.duration || 0), 0);
     return totalJobDuration > 0 ? totalJobDuration : null;
   }, [pipeline.duration, pipeline.started_at, pipeline.finished_at, jobs]);
 
-  // Pipeline statistics
   const pipelineStats = useMemo(() => {
+    const count = (status: Job['status']) => jobs.filter((j) => j.status === status).length;
     const total = jobs.length;
-    const success = jobs.filter(j => j.status === 'success').length;
-    const failed = jobs.filter(j => j.status === 'failed').length;
-    const running = jobs.filter(j => j.status === 'running').length;
-    const pending = jobs.filter(j => j.status === 'pending').length;
-    const canceled = jobs.filter(j => j.status === 'canceled').length;
-    const skipped = jobs.filter(j => j.status === 'skipped').length;
-
-    const totalDuration = jobs.reduce((sum, job) => sum + (job.duration || 0), 0);
-    const avgDuration = total > 0 ? totalDuration / total : 0;
-
+    const success = count('success');
     return {
-      total, success, failed, running, pending, canceled, skipped,
-      totalDuration, avgDuration,
-      successRate: total > 0 ? formatPercentage((success / total) * 100) : '0'
+      total,
+      success,
+      failed: count('failed'),
+      running: count('running'),
+      pending: count('pending'),
+      totalDuration: jobs.reduce((sum, job) => sum + (job.duration || 0), 0),
+      successRate: total > 0 ? formatPercentage((success / total) * 100) : '0',
     };
   }, [jobs]);
 
+  const info: Array<{ icon: typeof GitBranch; label: string; value: ReactNode }> = [
+    { icon: GitBranch, label: 'Branch', value: <span className="font-mono">{pipeline.ref}</span> },
+    { icon: GitCommit, label: 'Commit', value: <span className="font-mono">{pipeline.sha.substring(0, 8)}</span> },
+    { icon: Timer, label: 'Duration', value: <span className="tabular">{pipelineDuration ? formatDuration(pipelineDuration) : '-'}</span> },
+    {
+      icon: User,
+      label: 'Triggered by',
+      value: (
+        <span className="flex min-w-0 items-center gap-2">
+          {pipeline.user?.avatar_url && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={pipeline.user.avatar_url} className="h-5 w-5 rounded-full" alt="" />
+          )}
+          <span className="truncate">{pipeline.user?.name || 'Auto'}</span>
+        </span>
+      ),
+    },
+  ];
 
   return (
     <>
-      {/* Backdrop overlay */}
-      <div
-        className="fixed inset-0 z-999 bg-black/60 backdrop-blur-xs"
-        onClick={onClose}
-      />
-      {/* Modal container */}
-      <div className="fixed inset-0 z-999 flex items-center justify-center p-0 sm:p-4 overflow-y-auto pointer-events-none">
+      <div className="fixed inset-0 z-999 bg-black/50" onClick={onClose} />
+      <div className="pointer-events-none fixed inset-0 z-999 flex items-center justify-center overflow-y-auto p-0 sm:p-4">
         <div
-          className={`sm:rounded-xl w-full max-w-7xl h-dvh sm:h-auto sm:max-h-[90vh] max-sm:overflow-y-auto sm:overflow-hidden flex flex-col pointer-events-auto ${surface} ${
-            theme === 'light' ? 'shadow-2xl' : 'border border-zinc-800'
-          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Pipeline #${pipeline.id}`}
+          className="pointer-events-auto flex h-dvh w-full max-w-7xl flex-col border border-gl-border bg-gl-raised shadow-lg max-sm:overflow-y-auto sm:h-auto sm:max-h-[90vh] sm:overflow-hidden sm:rounded-lg"
           onClick={(e) => e.stopPropagation()}
         >
-        {/* Header */}
-        <div className={`p-4 sm:p-6 flex max-sm:flex-wrap items-center justify-between gap-3 border-b ${
-          theme === 'light' ? 'border-gray-200 bg-linear-to-r from-gray-50 to-white' : 'border-zinc-800 bg-linear-to-r from-zinc-900 to-zinc-800'
-        }`}>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-3 mb-3">
-              <div className={`p-2 rounded-lg ${
-                theme === 'light' ? 'bg-white border border-gray-200' : 'bg-zinc-900 border border-zinc-700'
-              }`}>
-                <Activity className="w-6 h-6 text-orange-500" />
-              </div>
-              <div>
-                <h2 className={`text-xl sm:text-2xl font-bold ${textPrimary}`}>Pipeline #{pipeline.id}</h2>
-                <div className="flex flex-wrap items-center gap-2 mt-1">
-                  <div className={`px-3 py-1 rounded-md border text-xs font-semibold uppercase flex items-center gap-1.5 ${getStatusColor(pipeline.status)}`}>
-                    <span>{getStatusIcon(pipeline.status)}</span>
-                    <span>{pipeline.status}</span>
-                  </div>
-                  <span className={`text-xs ${textSecondary}`}>•</span>
-                  <span className={`text-xs ${textSecondary}`}>{formatRelativeTime(pipeline.created_at)}</span>
-                </div>
+          {/* Header */}
+          <div className="flex items-center justify-between gap-3 border-b border-gl-border px-4 py-3 max-sm:flex-wrap sm:px-6 sm:py-4">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-semibold text-gl-text">Pipeline #{pipeline.id}</h2>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gl-text-subtle">
+                <StatusBadge status={pipeline.status} />
+                <span aria-hidden="true">·</span>
+                <span>{formatRelativeTime(pipeline.created_at)}</span>
               </div>
             </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0 max-sm:ml-auto">
-            {pipeline.status === 'failed' && (
-              <button
-                onClick={handleRetryPipeline}
-                className="px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-all hover:scale-105 flex items-center gap-2 shadow-lg"
-              >
-                <RotateCw className="w-4 h-4" />
-                Retry
+            <div className="flex shrink-0 items-center gap-2 max-sm:ml-auto">
+              {pipeline.status === 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => runPipelineAction('retryPipeline')}
+                  disabled={busy}
+                  className="inline-flex h-8 items-center gap-2 rounded-md border border-gl-blue bg-gl-blue px-3 text-sm font-medium text-white hover:border-gl-blue-hover hover:bg-gl-blue-hover disabled:opacity-50"
+                >
+                  <RotateCw className="h-4 w-4" />
+                  Retry
+                </button>
+              )}
+              {(pipeline.status === 'running' || pipeline.status === 'pending') && (
+                <button
+                  type="button"
+                  onClick={() => runPipelineAction('cancelPipeline')}
+                  disabled={busy}
+                  className="inline-flex h-8 items-center gap-2 rounded-md border border-gl-danger bg-gl-danger px-3 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  <XCircle className="h-4 w-4" />
+                  Cancel
+                </button>
+              )}
+              <a href={pipeline.web_url} target="_blank" rel="noopener noreferrer" className={iconButton} title="Open in GitLab">
+                <ExternalLink className="h-4 w-4" />
+              </a>
+              <button type="button" onClick={onClose} className={iconButton} aria-label="Close" title="Close">
+                <X className="h-4 w-4" />
               </button>
-            )}
-            {(pipeline.status === 'running' || pipeline.status === 'pending') && (
-              <button
-                onClick={handleCancelPipeline}
-                className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-all hover:scale-105 flex items-center gap-2 shadow-lg"
-              >
-                <XCircle className="w-4 h-4" />
-                Cancel
-              </button>
-            )}
-            <a
-              href={pipeline.web_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`p-2 rounded-lg transition-all hover:scale-105 ${
-                theme === 'light' ? 'hover:bg-gray-100 text-gray-600' : 'hover:bg-zinc-800 text-zinc-400'
-              }`}
-              title="Open in GitLab"
-            >
-              <ExternalLink className="w-5 h-5" />
-            </a>
-            <button
-              onClick={onClose}
-              className={`p-2 max-sm:p-2.5 shrink-0 rounded-lg transition-all hover:scale-105 ${
-                theme === 'light' ? 'hover:bg-gray-100 text-gray-600' : 'hover:bg-zinc-800 text-zinc-400'
-              }`}
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Pipeline Info & Statistics */}
-        <div className={`p-4 sm:p-6 border-b ${
-          theme === 'light' ? 'border-gray-200 bg-gray-50' : 'border-zinc-800 bg-zinc-900/50'
-        }`}>
-          {/* Basic Info */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
-            <div className={`rounded-lg p-3 border ${
-              theme === 'light' ? 'bg-white border-gray-200' : 'bg-zinc-900 border-zinc-800'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <GitBranch className={`w-4 h-4 ${textSecondary}`} />
-                <span className={`text-xs font-medium ${textSecondary}`}>Branch</span>
-              </div>
-              <p className={`font-mono text-sm truncate ${textPrimary}`}>{pipeline.ref}</p>
-            </div>
-            <div className={`rounded-lg p-3 border ${
-              theme === 'light' ? 'bg-white border-gray-200' : 'bg-zinc-900 border-zinc-800'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <GitCommit className={`w-4 h-4 ${textSecondary}`} />
-                <span className={`text-xs font-medium ${textSecondary}`}>Commit</span>
-              </div>
-              <p className={`font-mono text-sm truncate ${textPrimary}`}>{pipeline.sha.substring(0, 12)}</p>
-            </div>
-            <div className={`rounded-lg p-3 border ${
-              theme === 'light' ? 'bg-white border-gray-200' : 'bg-zinc-900 border-zinc-800'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <Timer className={`w-4 h-4 ${textSecondary}`} />
-                <span className={`text-xs font-medium ${textSecondary}`}>Duration</span>
-              </div>
-              <p className={`text-sm font-semibold ${textPrimary}`}>{pipelineDuration ? formatDuration(pipelineDuration) : '-'}</p>
-            </div>
-            <div className={`rounded-lg p-3 border ${
-              theme === 'light' ? 'bg-white border-gray-200' : 'bg-zinc-900 border-zinc-800'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <User className={`w-4 h-4 ${textSecondary}`} />
-                <span className={`text-xs font-medium ${textSecondary}`}>Triggered by</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {pipeline.user?.avatar_url && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={pipeline.user.avatar_url} className="w-5 h-5 rounded-full" alt="" />
-                )}
-                <span className={`text-sm truncate ${textPrimary}`}>{pipeline.user?.name || 'Auto'}</span>
-              </div>
             </div>
           </div>
 
-          {/* Job Statistics - Only Essential */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className={`rounded-lg p-3 border transition-all ${
-              theme === 'light'
-                ? 'bg-linear-to-br from-green-50 to-green-100 border-green-200'
-                : 'bg-linear-to-br from-green-500/10 to-green-600/20 border-green-500/30'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <CheckCircle2 className="w-4 h-4 text-green-500" />
-                <span className={`text-xs font-medium ${textSecondary}`}>Success</span>
-              </div>
-              <p className={`text-2xl font-bold text-green-500`}>{pipelineStats.success}</p>
-            </div>
-            <div className={`rounded-lg p-3 border transition-all ${
-              theme === 'light'
-                ? 'bg-linear-to-br from-red-50 to-red-100 border-red-200'
-                : 'bg-linear-to-br from-red-500/10 to-red-600/20 border-red-500/30'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <XCircle className="w-4 h-4 text-red-500" />
-                <span className={`text-xs font-medium ${textSecondary}`}>Failed</span>
-              </div>
-              <p className={`text-2xl font-bold text-red-500`}>{pipelineStats.failed}</p>
-            </div>
-            {pipelineStats.running > 0 && (
-              <div className={`rounded-lg p-3 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-blue-50 to-blue-100 border-blue-200'
-                  : 'bg-linear-to-br from-blue-500/10 to-blue-600/20 border-blue-500/30'
-              }`}>
-                <div className="flex items-center gap-2 mb-1">
-                  <Activity className="w-4 h-4 text-blue-500" />
-                  <span className={`text-xs font-medium ${textSecondary}`}>Running</span>
+          {/* Pipeline info and job statistics */}
+          <div className="space-y-3 border-b border-gl-border bg-gl-subtle px-4 py-4 sm:px-6">
+            <dl className="grid grid-cols-1 divide-gl-border overflow-hidden rounded-lg border border-gl-border bg-gl-card max-md:divide-y md:grid-cols-4 md:divide-x">
+              {info.map(({ icon: Icon, label, value }) => (
+                <div key={label} className="min-w-0 px-4 py-3">
+                  <dt className="flex items-center gap-1.5 text-xs text-gl-text-subtle">
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </dt>
+                  <dd className="mt-1 truncate text-sm text-gl-text">{value}</dd>
                 </div>
-                <p className={`text-2xl font-bold text-blue-500`}>{pipelineStats.running}</p>
-              </div>
-            )}
-            {pipelineStats.pending > 0 && (
-              <div className={`rounded-lg p-3 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-yellow-50 to-yellow-100 border-yellow-200'
-                  : 'bg-linear-to-br from-yellow-500/10 to-yellow-600/20 border-yellow-500/30'
-              }`}>
-                <div className="flex items-center gap-2 mb-1">
-                  <Clock className="w-4 h-4 text-yellow-500" />
-                  <span className={`text-xs font-medium ${textSecondary}`}>Pending</span>
-                </div>
-                <p className={`text-2xl font-bold text-yellow-500`}>{pipelineStats.pending}</p>
-              </div>
-            )}
-            <div className={`rounded-lg p-3 border transition-all ${
-              theme === 'light'
-                ? 'bg-linear-to-br from-orange-50 to-orange-100 border-orange-200'
-                : 'bg-linear-to-br from-orange-500/10 to-orange-600/20 border-orange-500/30'
-            }`}>
-              <div className="flex items-center gap-2 mb-1">
-                <CheckCircle2 className="w-4 h-4 text-orange-500" />
-                <span className={`text-xs font-medium ${textSecondary}`}>Success Rate</span>
-              </div>
-              <p className={`text-2xl font-bold text-orange-500`}>{pipelineStats.successRate}%</p>
+              ))}
+            </dl>
+
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Stat label="Success" value={pipelineStats.success} tone="text-gl-success" />
+              <Stat label="Failed" value={pipelineStats.failed} tone={pipelineStats.failed > 0 ? 'text-gl-danger' : undefined} />
+              {pipelineStats.running > 0 && <Stat label="Running" value={pipelineStats.running} tone="text-gl-info" />}
+              {pipelineStats.pending > 0 && <Stat label="Pending" value={pipelineStats.pending} tone="text-gl-warning" />}
+              <Stat label="Success Rate" value={`${pipelineStats.successRate}%`} />
             </div>
           </div>
-        </div>
 
-        {/* Jobs Visualization */}
-        <div className="sm:flex-1 sm:overflow-y-auto p-4 sm:p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className={`text-lg font-semibold ${textPrimary}`}>
-              Pipeline Jobs ({jobs.length})
-            </h3>
-            {jobs.length > 0 && (
-              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
-                theme === 'light' ? 'bg-white border-gray-200' : 'bg-zinc-900 border-zinc-800'
-              }`}>
-                <Timer className={`w-3.5 h-3.5 ${textSecondary}`} />
-                <span className={textSecondary}>Total Duration:</span>
-                <span className={`font-bold ${textPrimary}`}>{formatDuration(pipelineStats.totalDuration)}</span>
+          {/* Jobs */}
+          <div className="p-4 sm:flex-1 sm:overflow-y-auto sm:p-6">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h3 className="text-base font-semibold text-gl-text">Pipeline Jobs ({jobs.length})</h3>
+              {jobs.length > 0 && (
+                <span className="flex items-center gap-1.5 text-xs text-gl-text-subtle">
+                  <Timer className="h-3.5 w-3.5" />
+                  Total Duration:
+                  <span className="tabular font-semibold text-gl-text">{formatDuration(pipelineStats.totalDuration)}</span>
+                </span>
+              )}
+            </div>
+
+            {loading ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-gl-text-subtle">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <p>Loading jobs...</p>
+              </div>
+            ) : jobs.length > 0 ? (
+              <PipelineVisualization
+                jobs={jobs}
+                onJobClick={setSelectedJob}
+                onRetryJob={handleRetryJob}
+                onCancelJob={handleCancelJob}
+                onPlayJob={handlePlayJob}
+                onViewLogs={setSelectedJob}
+              />
+            ) : (
+              <div className="rounded-lg border border-gl-border bg-gl-card py-12 text-center">
+                <Layers className="mx-auto mb-3 h-8 w-8 text-gl-text-muted" />
+                <p className="text-sm font-semibold text-gl-text">No Jobs Found</p>
+                <p className="mt-1 text-sm text-gl-text-subtle">This pipeline doesn&apos;t have any jobs yet</p>
               </div>
             )}
           </div>
-
-          {loading ? (
-            <div className="text-center py-12">
-              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto"></div>
-              <p className={`mt-4 ${textSecondary}`}>Loading jobs...</p>
-            </div>
-          ) : jobs.length > 0 ? (
-            <PipelineVisualization
-              jobs={jobs}
-              onJobClick={loadJobLogs}
-              onRetryJob={handleRetryJob}
-              onCancelJob={handleCancelJob}
-              onPlayJob={handlePlayJob}
-              onViewLogs={loadJobLogs}
-            />
-          ) : (
-            <div className={`text-center py-12 rounded-xl border ${
-              theme === 'light' ? 'bg-gray-50 border-gray-200' : 'bg-zinc-900/50 border-zinc-800'
-            }`}>
-              <PlayCircle className={`w-16 h-16 mx-auto mb-4 ${
-                theme === 'light' ? 'text-gray-400' : 'text-zinc-700'
-              }`} />
-              <p className={`text-lg font-semibold mb-1 ${textPrimary}`}>No Jobs Found</p>
-              <p className={`text-sm ${textSecondary}`}>This pipeline doesn&apos;t have any jobs yet</p>
-            </div>
-          )}
         </div>
       </div>
 
-        {selectedJob && logs && (
+      {selectedJob && (jobLog.logs !== null || jobLog.failed) && (
+        <Suspense fallback={null}>
           <LogViewer
-            logs={logs}
+            logs={jobLog.logs ?? 'Failed to load logs'}
             jobName={selectedJob.name}
-            jobStatus={selectedJob.status}
-            projectId={projectId}
-            jobId={selectedJob.id}
-            onClose={() => {
-              setSelectedJob(null);
-              setLogs('');
-            }}
-            onRefreshLogs={refreshJobLogs}
+            jobStatus={jobLog.status}
+            onClose={closeLog}
           />
-        )}
-      </div>
+        </Suspense>
+      )}
     </>
   );
 }

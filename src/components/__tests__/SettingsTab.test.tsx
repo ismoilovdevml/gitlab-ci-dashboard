@@ -3,13 +3,20 @@ import axios from 'axios';
 import packageJson from '../../../package.json';
 import SettingsTab from '../SettingsTab';
 
+import { invalidateCache, resetGitLabAPI } from '@/lib/gitlab-api';
+import { clearClientSessionState } from '@/lib/session-reset';
+
+const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
 }));
 
-jest.mock('@/hooks/useTheme', () => ({
-  useTheme: () => ({ theme: 'dark', card: '', textPrimary: '', textSecondary: '' }),
+jest.mock('@/lib/gitlab-api', () => ({
+  resetGitLabAPI: jest.fn(),
+  invalidateCache: jest.fn().mockResolvedValue(undefined),
 }));
+
+jest.mock('@/lib/session-reset', () => ({ clearClientSessionState: jest.fn() }));
 
 const mockNotifySuccess = jest.fn();
 const mockNotifyError = jest.fn();
@@ -21,15 +28,16 @@ jest.mock('@/hooks/useNotifications', () => ({
   }),
 }));
 
+const mockStoreState = {
+  theme: 'dark',
+  setTheme: jest.fn(),
+  setAutoRefresh: jest.fn(),
+  setRefreshInterval: jest.fn(),
+  setNotifyPipelineFailures: jest.fn(),
+  setNotifyPipelineSuccess: jest.fn(),
+};
 jest.mock('@/store/dashboard-store', () => ({
-  useDashboardStore: () => ({
-    theme: 'dark',
-    setTheme: jest.fn(),
-    setAutoRefresh: jest.fn(),
-    setRefreshInterval: jest.fn(),
-    setNotifyPipelineFailures: jest.fn(),
-    setNotifyPipelineSuccess: jest.fn(),
-  }),
+  useDashboardStore: (selector: (state: typeof mockStoreState) => unknown) => selector(mockStoreState),
 }));
 
 jest.mock('@/lib/api/csrf-client', () => ({
@@ -91,6 +99,9 @@ describe('SettingsTab GitLab configuration', () => {
     expect(config.headers).toEqual({ 'x-csrf-token': 'csrf-test' });
 
     await waitFor(() => expect(mockNotifySuccess).toHaveBeenCalledWith('Configuration Saved', 'Connected as root'));
+    // The API client and its cache belong to the old configuration.
+    expect(resetGitLabAPI).toHaveBeenCalledTimes(1);
+    expect(invalidateCache).toHaveBeenCalledTimes(1);
 
     // No request from the browser to the GitLab host.
     const requested = mockGet.mock.calls.map(([u]) => u);
@@ -154,5 +165,34 @@ describe('SettingsTab GitLab configuration', () => {
 
     await waitFor(() => expect(mockNotifyError).toHaveBeenCalledWith('Connection Failed', 'Invalid token'));
     expect(mockNotifySuccess).not.toHaveBeenCalled();
+    expect(resetGitLabAPI).not.toHaveBeenCalled();
+  });
+
+  it('clears the client session state before leaving on logout', async () => {
+    mockSession({ username: 'admin', gitlabUrl: 'https://gitlab.example.com', gitlabToken: '' });
+    mockPost.mockResolvedValue({ data: { success: true } });
+
+    render(<SettingsTab />);
+    await screen.findByText('admin');
+    fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/login'));
+    expect(mockPost).toHaveBeenCalledWith('/api/auth/logout', null, { headers: { 'x-csrf-token': 'csrf-test' } });
+    expect((clearClientSessionState as jest.Mock).mock.invocationCallOrder[0])
+      .toBeLessThan(mockPush.mock.invocationCallOrder[0]);
+  });
+
+  it('exposes the preference toggles as labelled switches', async () => {
+    mockSession({ username: 'admin', gitlabUrl: 'https://gitlab.example.com', gitlabToken: '', autoRefresh: false });
+
+    render(<SettingsTab />);
+    await screen.findByText('admin');
+
+    const toggle = screen.getByRole('switch', { name: 'Auto Refresh' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(mockStoreState.setAutoRefresh).toHaveBeenLastCalledWith(true);
+    expect(screen.getByLabelText('Refresh interval')).toBeInTheDocument();
   });
 });

@@ -14,12 +14,15 @@ All commands below are run from the install directory (the one containing `docke
 - [Reverse proxy and HTTPS](#reverse-proxy-and-https)
 - [Backups](#backups)
 - [Upgrades](#upgrades)
+- [Health checks](#health-checks)
 - [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
 - A Linux VM with Docker Engine and the Docker Compose plugin
   ([install guide](https://docs.docker.com/engine/install/))
+- PostgreSQL 15 or later if you use your own database instead of the bundled `postgres:17-alpine`.
+  Migrations use `NULLS NOT DISTINCT` unique indexes; older versions get partial indexes instead
 - 2 GB RAM and 10 GB of disk are enough for small teams
 - A DNS name pointing at the VM, and ports 80 and 443 open, if you want HTTPS
 - Network access from the VM to your GitLab instance, and from GitLab to the VM if you use webhooks
@@ -30,10 +33,18 @@ The stack from `docker-compose.yml`:
 |---------|-------|---------|------|
 | `app` | `ismoilovdevml/gitlab-ci-dashboard:latest` | host port `DASHBOARD_PORT` (default `3000`) | — |
 | `postgres` | `postgres:17-alpine` | internal network only | volume `postgres_data` |
-| `redis` | `redis:alpine` | internal network only | volume `redis_data` (cache only) |
+| `redis` | `redis:7-alpine` | internal network only | volume `redis_data` (cache only) |
 
 PostgreSQL holds all persistent state (users, sessions, GitLab connections, alert channels and
-history, DORA data). Redis is a cache and rate-limit store and does not need to be backed up.
+history, DORA data). Redis is a cache and rate-limit store and does not need to be backed up; it is
+capped at 256 MB and evicts the least recently used keys when full.
+
+`docker compose` refuses to start when `POSTGRES_PASSWORD`, `REDIS_PASSWORD` or `SESSION_SECRET` is
+missing from `.env`. All containers run with `no-new-privileges`, an init process for signal
+handling, and logs rotated at 3 × 10 MB per container.
+
+The `app` image is published for `linux/amd64` and `linux/arm64`. It runs as an unprivileged user
+that cannot modify the application files; only `.next/cache` is writable.
 
 ## Install on a VM
 
@@ -61,6 +72,17 @@ For a manual install without the installer, see [Manual install](README.md#manua
 
 Put the dashboard behind a reverse proxy that terminates TLS. The proxy should send
 `X-Forwarded-Proto: https`; the app uses it to mark the session cookie `Secure`.
+
+Set `TRUST_PROXY` in `.env` when the app is behind a proxy, so login rate limits apply per client:
+
+```bash
+# .env
+TRUST_PROXY=true     # or the number of proxy hops in front of the app, e.g. 2
+```
+
+Without it the app ignores `X-Forwarded-For` (a client could forge it) and every user shares the
+proxy's address, and with it one rate-limit bucket. Caddy sends `X-Forwarded-For` but not
+`X-Real-IP`, so it needs `TRUST_PROXY=true`. Do not set it when the app port is reachable directly.
 
 When the proxy runs on the same host, publish the app on localhost only. `DASHBOARD_PORT` accepts
 `port` or `host:port`; set it in `.env` and recreate the container:
@@ -136,6 +158,11 @@ sudo nginx -t && sudo systemctl reload nginx
 
 `http2 on;` needs nginx 1.25.1 or later; on older versions use `listen 443 ssl http2;` instead.
 
+The app sends its own security headers (`Content-Security-Policy`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`). Do not add a second, different
+`Content-Security-Policy` in the proxy: browsers enforce both, and a stricter one can break the
+dashboard. The dashboard cannot be embedded in an iframe on another site.
+
 After HTTPS works, open the dashboard through `https://ci.example.com` and copy the webhook URL and
 secret from **Alerting** (see [Webhooks and alerts](README.md#webhooks-and-alerts)). The URL is
 built from `X-Forwarded-Proto` and `Host`, so both must reach the app as in the examples above.
@@ -201,7 +228,7 @@ and run the installer normally.
    docker compose pull
    docker compose up -d
    ```
-4. Check that the app started:
+4. Check that the app started and is healthy (see [Health checks](#health-checks)):
    ```bash
    docker compose ps
    docker compose logs --tail=100 app
@@ -237,7 +264,7 @@ start again:
 
 ```bash
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > backup-before-migrate.dump
-docker compose run --rm --entrypoint "" app npx prisma db push --schema prisma/legacy/pre-migrate.prisma --skip-generate --accept-data-loss
+docker compose run --rm --entrypoint "" app node node_modules/prisma/build/index.js db push --schema prisma/legacy/pre-migrate.prisma --accept-data-loss
 docker compose up -d
 ```
 
@@ -248,10 +275,37 @@ Contributors apply migrations locally with `npm run db:migrate`; see
 
 ### Rolling back
 
-The `latest` image follows the `main` branch. Images are also tagged `main-<short commit sha>` on
-[Docker Hub](https://hub.docker.com/r/ismoilovdevml/gitlab-ci-dashboard/tags). To roll back, set
-`image:` of the `app` service in `docker-compose.yml` to the previous tag, restore the backup taken
-in step 1 and run `docker compose up -d`.
+Images on [Docker Hub](https://hub.docker.com/r/ismoilovdevml/gitlab-ci-dashboard/tags):
+
+| Tag | Points to |
+|-----|-----------|
+| `latest` | the newest release |
+| `1.4.0`, `1.4` | a release, and the newest patch release of a minor version |
+| `main`, `main-<short commit sha>` | unreleased builds of the `main` branch |
+
+To pin a version, or to roll back, set `image:` of the `app` service in `docker-compose.yml` to a
+release tag (for example `ismoilovdevml/gitlab-ci-dashboard:1.4.0`), restore the backup taken in
+step 1 if the newer version migrated the database, and run `docker compose up -d`.
+
+## Health checks
+
+`GET /api/health` needs no login and returns only up/down per dependency:
+
+```bash
+curl -s http://127.0.0.1:3000/api/health
+# {"status":"ok","checks":{"database":"ok","redis":"ok"}}
+```
+
+| HTTP | `status` | Meaning |
+|------|----------|---------|
+| 200 | `ok` | database and Redis reachable |
+| 200 | `degraded` | database reachable, Redis down: the app works without its cache |
+| 503 | `error` | database unreachable |
+
+The image's `HEALTHCHECK` and the `app` healthcheck in `docker-compose.yml` call it every 30 seconds
+(after a 90 second start period for migrations), so `docker compose ps` shows `healthy` or
+`unhealthy`. Point load balancer or uptime monitor checks at the same URL. The installer waits for
+it and exits with an error if the app is not healthy within 3 minutes.
 
 ## Troubleshooting
 
@@ -259,6 +313,7 @@ in step 1 and run `docker compose up -d`.
 
 ```bash
 docker compose ps                 # container state and health
+curl -s http://127.0.0.1:3000/api/health   # database and Redis status
 docker compose logs -f app        # dashboard
 docker compose logs postgres      # database
 docker compose logs redis         # cache
@@ -303,6 +358,21 @@ docker compose up -d
 
 Do not generate a new key in this case: tokens encrypted with the old key would become unreadable
 and have to be re-entered in **Settings**.
+
+### Alert webhooks to internal addresses are rejected
+
+Alert channels that post to a webhook URL refuse private and intranet addresses, so the dashboard
+cannot be used to reach internal services. To
+send alerts to an internal chat server, allow it in `.env` and recreate the container:
+
+```bash
+# .env
+ALLOW_PRIVATE_WEBHOOK_TARGETS=true
+```
+
+```bash
+docker compose up -d
+```
 
 ### Webhooks return 401, 404 or 503
 

@@ -3,33 +3,31 @@ import prisma from '@/lib/db/prisma';
 import bcrypt from 'bcryptjs';
 import { logger } from '@/lib/logger';
 import { requireCsrf } from '@/lib/csrf';
-
-const SESSION_COOKIE_NAME = 'gitlab_dashboard_session';
+import { SESSION_COOKIE_NAME } from '@/lib/auth/cookie';
+import { validateSessionToken } from '@/lib/auth/session';
 
 export async function POST(request: NextRequest) {
   try {
     const csrfError = requireCsrf(request);
     if (csrfError) return csrfError;
 
-    // Get session from cookie
+    // Shared validation: rejects expired sessions and disabled users.
     const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-
-    if (!sessionToken) {
+    const session = await validateSessionToken(sessionToken);
+    if (!sessionToken || !session) {
       return NextResponse.json(
         { success: false, error: 'Not authenticated' },
         { status: 401 }
       );
     }
 
-    // Find session and user
-    const session = await prisma.session.findUnique({
-      where: { token: sessionToken },
-      include: { user: true },
+    const user = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { id: true, username: true, password: true },
     });
-
-    if (!session || session.expiresAt < new Date()) {
+    if (!user) {
       return NextResponse.json(
-        { success: false, error: 'Session expired' },
+        { success: false, error: 'Not authenticated' },
         { status: 401 }
       );
     }
@@ -39,7 +37,7 @@ export async function POST(request: NextRequest) {
     const { currentPassword, newPassword } = body;
 
     // Validate input
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
       return NextResponse.json(
         { success: false, error: 'Current password and new password are required' },
         { status: 400 }
@@ -56,13 +54,13 @@ export async function POST(request: NextRequest) {
     // Verify current password
     const isPasswordValid = await bcrypt.compare(
       currentPassword,
-      session.user.password
+      user.password
     );
 
     if (!isPasswordValid) {
       logger.warn('Password change failed: incorrect current password', {
-        userId: session.user.id,
-        username: session.user.username,
+        userId: user.id,
+        username: user.username,
       });
       return NextResponse.json(
         { success: false, error: 'Current password is incorrect' },
@@ -77,7 +75,7 @@ export async function POST(request: NextRequest) {
     await prisma.$transaction(async (tx) => {
       // Update password
       await tx.user.update({
-        where: { id: session.user.id },
+        where: { id: user.id },
         data: {
           password: hashedPassword,
           updatedAt: new Date(),
@@ -87,15 +85,15 @@ export async function POST(request: NextRequest) {
       // Invalidate all other sessions except the current one
       await tx.session.deleteMany({
         where: {
-          userId: session.user.id,
+          userId: user.id,
           token: { not: sessionToken },
         },
       });
     });
 
     logger.info('Password changed successfully, other sessions invalidated', {
-      userId: session.user.id,
-      username: session.user.username,
+      userId: user.id,
+      username: user.username,
     });
 
     return NextResponse.json({

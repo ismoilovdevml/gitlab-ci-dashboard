@@ -1,29 +1,28 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import axios from 'axios';
-import { useConfigLoader } from '../useConfigLoader';
+import { loadStoredPreferences, useConfigLoader } from '../useConfigLoader';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { logger } from '@/lib/logger';
 
 jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn() } }));
-jest.mock('@/store/dashboard-store', () => ({ useDashboardStore: jest.fn() }));
 jest.mock('@/lib/logger', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 
 const mockGet = axios.get as jest.Mock;
 
-describe('useConfigLoader', () => {
-  const store = {
-    setAutoRefresh: jest.fn(),
-    setRefreshInterval: jest.fn(),
-    setNotifyPipelineFailures: jest.fn(),
-    setNotifyPipelineSuccess: jest.fn(),
-    setTheme: jest.fn(),
-  };
+const DEFAULTS = {
+  theme: 'light' as const,
+  autoRefresh: true,
+  refreshInterval: 10000,
+  notifyPipelineFailures: false,
+  notifyPipelineSuccess: true,
+};
 
+describe('useConfigLoader', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (useDashboardStore as unknown as jest.Mock).mockReturnValue(store);
+    useDashboardStore.setState(DEFAULTS);
   });
 
   it('applies the loaded config to the store without console output', async () => {
@@ -34,14 +33,24 @@ describe('useConfigLoader', () => {
 
     renderHook(() => useConfigLoader());
 
-    await waitFor(() => expect(store.setTheme).toHaveBeenCalledWith('dark'));
+    await waitFor(() => expect(useDashboardStore.getState().theme).toBe('dark'));
     expect(mockGet).toHaveBeenCalledWith('/api/config');
-    expect(store.setAutoRefresh).toHaveBeenCalledWith(false);
-    expect(store.setRefreshInterval).toHaveBeenCalledWith(30);
-    expect(store.setNotifyPipelineFailures).toHaveBeenCalledWith(true);
-    expect(store.setNotifyPipelineSuccess).toHaveBeenCalledWith(false);
+    expect(useDashboardStore.getState()).toMatchObject({
+      autoRefresh: false,
+      refreshInterval: 30,
+      notifyPipelineFailures: true,
+      notifyPipelineSuccess: false,
+    });
     expect(consoleLog).not.toHaveBeenCalled();
     consoleLog.mockRestore();
+  });
+
+  it('ignores malformed fields', async () => {
+    mockGet.mockResolvedValue({ data: { theme: 'neon', refreshInterval: '5', autoRefresh: null } });
+
+    await loadStoredPreferences();
+
+    expect(useDashboardStore.getState()).toMatchObject(DEFAULTS);
   });
 
   it('logs a failure through the logger', async () => {
@@ -53,6 +62,19 @@ describe('useConfigLoader', () => {
       'Failed to load config from database',
       { error: 'network down' }
     ));
-    expect(store.setTheme).not.toHaveBeenCalled();
+    expect(useDashboardStore.getState().theme).toBe('light');
+  });
+
+  it('shares one request between concurrent callers and fetches again later', async () => {
+    mockGet.mockResolvedValue({ data: { theme: 'dark' } });
+
+    const [a, b] = await Promise.all([loadStoredPreferences(), loadStoredPreferences()]);
+    expect(a).toBe(true);
+    expect(b).toBe(true);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+
+    // A later mount (e.g. after signing in as someone else) loads fresh data.
+    await loadStoredPreferences();
+    expect(mockGet).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { requireCsrf } from '@/lib/csrf';
-import { createLogger } from '@/lib/logger';
+import { createLogger, logSecurityEvent } from '@/lib/logger';
 import { rateLimit } from '@/lib/rate-limit';
 import { ChannelConfigError, isDeliverableChannelType, sendChannelAlert } from '@/lib/notifications';
+import { canManageAlertChannels } from '@/lib/notifications/access';
 
 const log = createLogger('ChannelTest');
 
@@ -18,6 +19,15 @@ export async function POST(request: NextRequest) {
   const { db, auth } = await getOrgPrisma();
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  // Same rule as saving a channel: a test message posts to the org's chat.
+  if (!(await canManageAlertChannels(auth))) {
+    logSecurityEvent('Alert channel test by non-admin', {
+      userId: auth.user.id,
+      organizationId: auth.organizationId,
+    });
+    return NextResponse.json({ error: 'Forbidden - organization admin role required' }, { status: 403 });
   }
 
   const body: unknown = await request.json().catch(() => null);
@@ -42,7 +52,7 @@ export async function POST(request: NextRequest) {
 
     await sendChannelAlert(type, channel.config, {
       title: 'Test notification',
-      message: 'Alerts from GitLab CI/CD Dashboard are configured for this channel.',
+      lines: ['Alerts from GitLab CI/CD Dashboard are configured for this channel.'],
       url: request.nextUrl.origin,
       status: 'success',
     });

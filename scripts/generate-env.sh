@@ -7,7 +7,8 @@
 # and the script exits 0, so it is safe to run repeatedly.
 #
 # Usage:
-#   scripts/generate-env.sh [NODE_ENV]        # NODE_ENV defaults to "production"
+#   scripts/generate-env.sh [--help] [NODE_ENV]   # NODE_ENV: production (default),
+#                                                 # development or test
 #
 # Environment knobs:
 #   ENV_FILE        target file               (default: ./.env)
@@ -20,7 +21,72 @@
 
 set -euo pipefail
 
-NODE_ENV_VALUE="${1:-production}"
+usage() {
+  cat <<'USAGE'
+Usage: generate-env.sh [--help] [NODE_ENV]
+
+Writes a .env with random secrets for docker-compose.yml. An existing file is
+never overwritten.
+
+Arguments:
+  NODE_ENV        production (default), development or test
+
+Options:
+  -h, --help      show this help and exit
+
+Environment:
+  ENV_FILE        target file (default: ./.env)
+  DASHBOARD_PORT  published port: PORT, IPV4:PORT or [IPV6]:PORT (default: 3000)
+  QUIET=1         do not print credentials or next steps
+USAGE
+}
+
+NODE_ENV_VALUE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "ERROR: unknown option '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$NODE_ENV_VALUE" ]; then
+        echo "ERROR: unexpected argument '$1'" >&2
+        usage >&2
+        exit 2
+      fi
+      NODE_ENV_VALUE="$1"
+      ;;
+  esac
+  shift
+done
+if [ "$#" -gt 0 ] && [ -z "$NODE_ENV_VALUE" ]; then
+  NODE_ENV_VALUE="$1"
+  shift
+fi
+if [ "$#" -gt 0 ]; then
+  echo "ERROR: unexpected argument '$1'" >&2
+  usage >&2
+  exit 2
+fi
+NODE_ENV_VALUE="${NODE_ENV_VALUE:-production}"
+case "$NODE_ENV_VALUE" in
+  production | development | test) ;;
+  *)
+    echo "ERROR: NODE_ENV must be production, development or test, got '$NODE_ENV_VALUE'" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
 ENV_FILE="${ENV_FILE:-.env}"
 DASHBOARD_PORT="${DASHBOARD_PORT:-3000}"
 QUIET="${QUIET:-0}"

@@ -425,6 +425,23 @@ describe('getGitLabDoraReport caching', () => {
     expect(report.metrics.projects).toHaveLength(2);
   });
 
+  it('computes once for concurrent cache misses of the same key', async () => {
+    mockRedis.get.mockResolvedValue(null);
+
+    const reports = await Promise.all([1, 2, 3].map(() => getGitLabDoraReport(request)));
+    const callsForOne = fetchMock.mock.calls.length;
+
+    expect(reports[0]).toBe(reports[1]);
+    expect(reports[1]).toBe(reports[2]);
+    expect(mockRedis.setex).toHaveBeenCalledTimes(1);
+
+    // A later miss (after the first settled) computes again, with the same GitLab traffic.
+    fetchMock.mockClear();
+    await getGitLabDoraReport(request);
+    expect(fetchMock.mock.calls.length).toBe(callsForOne);
+    expect(mockRedis.setex).toHaveBeenCalledTimes(2);
+  });
+
   it('does not cache GitLab failures', async () => {
     mockRedis.get.mockResolvedValue(null);
     installGitLab(() => ({ status: 401, body: {} }));

@@ -5,6 +5,7 @@ export {
   generateSessionToken,
   createSession,
   getSession,
+  validateSessionToken,
   deleteSession,
   deleteAllUserSessions,
   cleanupExpiredSessions,
@@ -15,3 +16,9 @@ export {
 // Org-aware helpers: resolve the user's organization alongside the session.
 export { getAuth, requireAuth, requireAdmin } from './adapter';
 export type { AuthUser, AuthContext } from './types';
+export {
+  SESSION_COOKIE_NAME,
+  isHttpsRequest,
+  sessionCookie,
+  clearedSessionCookie,
+} from './cookie';

@@ -1,150 +1,114 @@
 'use client';
 
 import { Activity, Clock, AlertTriangle, Target, Info } from 'lucide-react';
-import { useTheme } from '@/hooks/useTheme';
-import { useState } from 'react';
 import type { DoraMetric } from '@/hooks/useDoraMetrics';
 
 interface DoraMetricsCardProps {
   metrics: DoraMetric[];
 }
 
+const RATING_CLASSES: Record<NonNullable<DoraMetric['rating']>, string> = {
+  elite: 'text-gl-success bg-gl-success-bg border-gl-success/30',
+  high: 'text-gl-info bg-gl-info-bg border-gl-info/30',
+  medium: 'text-gl-warning bg-gl-warning-bg border-gl-warning/30',
+  low: 'text-gl-danger bg-gl-danger-bg border-gl-danger/30',
+};
+const UNRATED = 'text-gl-neutral bg-gl-neutral-bg border-gl-neutral/30';
+
+function getMetricDescription(name: string): string {
+  switch (name) {
+    case 'Deployment Frequency':
+      return 'How often code is deployed to production. Elite: Multiple times per day';
+    case 'Lead Time for Changes':
+      return 'Time from code commit to production deployment. Elite: Less than 1 hour';
+    case 'Mean Time to Recovery':
+      return 'Time from a failed deployment to the next successful one on the same environment. Elite: Less than 1 hour';
+    case 'Change Failure Rate':
+      return 'Percentage of deployments that failed. Elite: 0-15%';
+    default:
+      return '';
+  }
+}
+
+const ICONS: Record<string, typeof Activity> = {
+  activity: Activity,
+  clock: Clock,
+  alert: AlertTriangle,
+  target: Target,
+};
+
 export default function DoraMetricsCard({ metrics }: DoraMetricsCardProps) {
-  const { theme, card, textPrimary, textSecondary } = useTheme();
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-
-  const getMetricDescription = (name: string) => {
-    switch (name) {
-      case 'Deployment Frequency':
-        return 'How often code is deployed to production. Elite: Multiple times per day';
-      case 'Lead Time for Changes':
-        return 'Time from code commit to production deployment. Elite: Less than 1 hour';
-      case 'Mean Time to Recovery':
-        return 'Time from a failed deployment to the next successful one on the same environment. Elite: Less than 1 hour';
-      case 'Change Failure Rate':
-        return 'Percentage of deployments that failed. Elite: 0-15%';
-      default:
-        return '';
-    }
-  };
-
-  const getRatingColor = (rating: DoraMetric['rating']) => {
-    switch (rating) {
-      case 'elite':
-        return theme === 'light' ? 'text-green-600 bg-green-50 border-green-200' : 'text-green-400 bg-green-900/20 border-green-800';
-      case 'high':
-        return theme === 'light' ? 'text-blue-600 bg-blue-50 border-blue-200' : 'text-blue-400 bg-blue-900/20 border-blue-800';
-      case 'medium':
-        return theme === 'light' ? 'text-yellow-600 bg-yellow-50 border-yellow-200' : 'text-yellow-400 bg-yellow-900/20 border-yellow-800';
-      case 'low':
-        return theme === 'light' ? 'text-red-600 bg-red-50 border-red-200' : 'text-red-400 bg-red-900/20 border-red-800';
-      default:
-        return theme === 'light' ? 'text-gray-500 bg-gray-100 border-gray-200' : 'text-zinc-400 bg-zinc-800 border-zinc-700';
-    }
-  };
-
-  const getIcon = (icon: string) => {
-    const className = 'w-5 h-5';
-    switch (icon) {
-      case 'activity':
-        return <Activity className={className} />;
-      case 'clock':
-        return <Clock className={className} />;
-      case 'alert':
-        return <AlertTriangle className={className} />;
-      case 'target':
-        return <Target className={className} />;
-      default:
-        return <Activity className={className} />;
-    }
-  };
-
   return (
-    <div className={`${card} p-6 rounded-lg`}>
-      <div className="flex items-center justify-between mb-6">
-        <h3 className={`text-lg font-semibold ${textPrimary}`}>
-          DORA Metrics
-        </h3>
-        <span className={`text-sm ${textSecondary}`}>DevOps Performance</span>
+    <div className="rounded-lg border border-gl-border bg-gl-card p-4">
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="text-base font-semibold text-gl-text">DORA Metrics</h3>
+        <span className="text-sm text-gl-text-subtle">DevOps Performance</span>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {metrics.map((metric, index) => (
-          <div
-            key={index}
-            className={`p-4 rounded-lg border transition-all relative ${
-              theme === 'light' ? 'bg-gray-50 border-gray-200 hover:border-gray-300' : 'bg-zinc-800/50 border-zinc-700 hover:border-zinc-600'
-            }`}
-            onMouseEnter={() => setHoveredIndex(index)}
-            onMouseLeave={() => setHoveredIndex(null)}
-          >
-            <div className="flex items-start justify-between mb-3">
-              <div className={`p-2 rounded-lg ${getRatingColor(metric.rating)}`}>
-                {getIcon(metric.icon)}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+        {metrics.map((metric) => {
+          const Icon = ICONS[metric.icon] ?? Activity;
+          const description = getMetricDescription(metric.name);
+          const tooltipId = `dora-${metric.name.replace(/\W+/g, '-').toLowerCase()}`;
+          return (
+            <div key={metric.name} className="group relative rounded-lg border border-gl-border bg-gl-subtle p-4">
+              <div className="mb-3 flex items-start justify-between">
+                <span className={`rounded-md border p-1.5 ${metric.rating ? RATING_CLASSES[metric.rating] : UNRATED}`}>
+                  <Icon className="h-4 w-4" aria-hidden />
+                </span>
+                {description && (
+                  <button
+                    type="button"
+                    aria-label={`About ${metric.name}`}
+                    aria-describedby={tooltipId}
+                    className="peer inline-flex h-6 w-6 items-center justify-center rounded-full text-gl-text-subtle hover:bg-gl-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus"
+                  >
+                    <Info className="h-4 w-4" aria-hidden />
+                  </button>
+                )}
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  className={`p-1 rounded-full transition-colors ${
-                    theme === 'light' ? 'hover:bg-gray-200' : 'hover:bg-zinc-700'
-                  }`}
-                  title={getMetricDescription(metric.name)}
+
+              {description && (
+                <div
+                  id={tooltipId}
+                  role="tooltip"
+                  className="pointer-events-none absolute left-0 right-0 top-full z-10 mt-2 hidden rounded-lg border border-gl-border bg-gl-raised p-3 text-xs text-gl-text-subtle shadow-lg group-hover:block peer-focus-visible:block"
                 >
-                  <Info className={`w-4 h-4 ${textSecondary}`} />
-                </button>
-              </div>
+                  {description}
+                </div>
+              )}
+
+              <h4 className="mb-2 text-sm font-medium text-gl-text-subtle">{metric.name}</h4>
+
+              {metric.value === null ? (
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl font-semibold text-gl-text-subtle">No data</span>
+                </div>
+              ) : (
+                <div className="flex items-baseline gap-2">
+                  <span className="tabular text-2xl font-semibold text-gl-text">{metric.value}</span>
+                  <span className="text-sm text-gl-text-subtle">{metric.unit}</span>
+                </div>
+              )}
+
+              {metric.detail && <p className="tabular mt-1 text-xs text-gl-text-subtle">{metric.detail}</p>}
+
+              {metric.rating && (
+                <div className="mt-3">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${RATING_CLASSES[metric.rating]}`}
+                  >
+                    {metric.rating.toUpperCase()}
+                  </span>
+                </div>
+              )}
             </div>
-
-            {/* Tooltip */}
-            {hoveredIndex === index && (
-              <div className={`absolute top-full left-0 right-0 mt-2 p-3 rounded-lg shadow-lg z-10 text-xs ${
-                theme === 'light' ? 'bg-white border border-gray-200' : 'bg-zinc-800 border border-zinc-700'
-              }`}>
-                <p className={textSecondary}>{getMetricDescription(metric.name)}</p>
-              </div>
-            )}
-
-            <h4 className={`text-sm font-medium ${textSecondary} mb-2`}>
-              {metric.name}
-            </h4>
-
-            {metric.value === null ? (
-              <div className="flex items-baseline gap-2">
-                <span className={`text-2xl font-bold ${textSecondary}`}>No data</span>
-              </div>
-            ) : (
-              <div className="flex items-baseline gap-2">
-                <span className={`text-2xl font-bold ${textPrimary}`}>
-                  {metric.value}
-                </span>
-                <span className={`text-sm ${textSecondary}`}>
-                  {metric.unit}
-                </span>
-              </div>
-            )}
-
-            {metric.detail && (
-              <p className={`text-xs ${textSecondary} mt-1`}>{metric.detail}</p>
-            )}
-
-            {metric.rating && (
-              <div className="mt-3">
-                <span
-                  className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${getRatingColor(
-                    metric.rating
-                  )}`}
-                >
-                  {metric.rating.toUpperCase()}
-                </span>
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      <div className={`mt-6 p-4 rounded-lg border ${
-        theme === 'light' ? 'bg-blue-50 border-blue-200' : 'bg-blue-900/20 border-blue-800'
-      }`}>
-        <p className={`text-sm ${theme === 'light' ? 'text-blue-800' : 'text-blue-300'}`}>
+      <div className="mt-4 rounded-lg border border-gl-info/30 bg-gl-info-bg px-4 py-3">
+        <p className="text-sm text-gl-text">
           <strong>DORA Metrics</strong> measure software delivery performance based on Google&apos;s DevOps Research and Assessment team research.
         </p>
       </div>

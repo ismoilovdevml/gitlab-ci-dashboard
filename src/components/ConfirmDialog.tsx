@@ -1,6 +1,9 @@
 'use client';
 
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, Info } from 'lucide-react';
+import { Modal } from '@/components/ui/Modal';
+import { buttonClass } from '@/components/ui/button-classes';
+import { cn } from '@/lib/utils';
 
 interface ConfirmDialogProps {
   isOpen: boolean;
@@ -12,6 +15,12 @@ interface ConfirmDialogProps {
   onCancel: () => void;
   type?: 'danger' | 'warning' | 'info';
 }
+
+const TYPE_STYLES = {
+  danger: { icon: AlertTriangle, iconColor: 'text-gl-danger', button: 'danger' },
+  warning: { icon: AlertTriangle, iconColor: 'text-gl-warning', button: 'primary' },
+  info: { icon: Info, iconColor: 'text-gl-info', button: 'primary' },
+} as const;
 
 export default function ConfirmDialog({
   isOpen,
@@ -25,66 +34,27 @@ export default function ConfirmDialog({
 }: ConfirmDialogProps) {
   if (!isOpen) return null;
 
-  const typeStyles = {
-    danger: {
-      icon: 'bg-red-500/10 text-red-500',
-      button: 'bg-red-500 hover:bg-red-600 text-white',
-    },
-    warning: {
-      icon: 'bg-yellow-500/10 text-yellow-500',
-      button: 'bg-yellow-500 hover:bg-yellow-600 text-white',
-    },
-    info: {
-      icon: 'bg-blue-500/10 text-blue-500',
-      button: 'bg-blue-500 hover:bg-blue-600 text-white',
-    },
-  };
-
-  const styles = typeStyles[type];
+  const { icon: Icon, iconColor, button } = TYPE_STYLES[type];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-xs"
-        onClick={onCancel}
-      />
-
-      {/* Dialog */}
-      <div className="relative bg-zinc-900 rounded-xl border border-zinc-800 shadow-2xl max-w-md w-full p-6 animate-in fade-in zoom-in duration-200">
-        {/* Close button */}
-        <button
-          onClick={onCancel}
-          className="absolute top-4 right-4 text-zinc-500 hover:text-white transition-colors"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {/* Icon */}
-        <div className={`w-12 h-12 rounded-full ${styles.icon} flex items-center justify-center mb-4`}>
-          <AlertTriangle className="w-6 h-6" />
-        </div>
-
-        {/* Content */}
-        <h3 className="text-xl font-bold text-white mb-2">{title}</h3>
-        <p className="text-zinc-400 mb-6">{message}</p>
-
-        {/* Actions */}
-        <div className="flex gap-3">
-          <button
-            onClick={onCancel}
-            className="flex-1 px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg transition-colors font-medium"
-          >
+    <Modal
+      title={title}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" onClick={onCancel} className={buttonClass('secondary')}>
             {cancelText}
           </button>
-          <button
-            onClick={onConfirm}
-            className={`flex-1 px-4 py-2.5 rounded-lg transition-colors font-medium ${styles.button}`}
-          >
+          <button type="button" onClick={onConfirm} className={buttonClass(button)}>
             {confirmText}
           </button>
-        </div>
+        </>
+      }
+    >
+      <div className="flex items-start gap-3">
+        <Icon className={cn('w-4 h-4 mt-0.5 shrink-0', iconColor)} aria-hidden="true" />
+        <p className="text-sm text-gl-text">{message}</p>
       </div>
-    </div>
+    </Modal>
   );
 }

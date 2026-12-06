@@ -1,45 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { stringifySetCookie } from 'cookie';
-import { cookies } from 'next/headers';
 import { deleteSession } from '@/lib/auth';
+import { clearedSessionCookie, SESSION_COOKIE_NAME } from '@/lib/auth/cookie';
 import { requireCsrf } from '@/lib/csrf';
 import { logger } from '@/lib/logger';
 
-const SESSION_COOKIE_NAME = 'gitlab_dashboard_session';
-
 export async function POST(request: NextRequest) {
+  const csrfError = requireCsrf(request);
+  if (csrfError) return csrfError;
+
+  // The cookie is cleared in every outcome, with the same attributes it was
+  // set with, so a failed logout cannot leave the browser in a redirect loop.
+  let response: NextResponse;
   try {
-    const csrfError = requireCsrf(request);
-    if (csrfError) return csrfError;
-
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-
+    const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
     if (sessionToken) {
-      // Delete session from database
       await deleteSession(sessionToken);
     }
-
-    // Clear session cookie
-    const cookie = stringifySetCookie({
-      name: SESSION_COOKIE_NAME,
-      value: '',
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 0,
-      path: '/',
-    });
-
-    const response = NextResponse.json({ success: true });
-    response.headers.set('Set-Cookie', cookie);
-
-    return response;
+    response = NextResponse.json({ success: true });
   } catch (error) {
     logger.error('Logout error', { error });
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+    response = NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
+
+  response.headers.set('Set-Cookie', clearedSessionCookie(request));
+  return response;
 }

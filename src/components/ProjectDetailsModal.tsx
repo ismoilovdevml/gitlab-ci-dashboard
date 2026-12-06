@@ -4,8 +4,6 @@ import { useEffect, useState } from 'react';
 import { X, ExternalLink, GitBranch, Star, GitFork, Clock, Activity, CheckCircle, XCircle } from 'lucide-react';
 import { Project, Pipeline } from '@/lib/gitlab-api';
 import { getGitLabAPIAsync } from '@/lib/gitlab-api';
-import { useDashboardStore } from '@/store/dashboard-store';
-import { useTheme } from '@/hooks/useTheme';
 import { formatRelativeTime } from '@/lib/utils';
 import PipelineCard from './PipelineCard';
 import PipelineDetailsModal from './PipelineDetailsModal';
@@ -15,9 +13,29 @@ interface ProjectDetailsModalProps {
   onClose: () => void;
 }
 
+function StatTile({
+  icon: Icon,
+  label,
+  iconClass = 'text-gl-text-subtle',
+  children,
+}: {
+  icon: typeof Star;
+  label: string;
+  iconClass?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border border-gl-border bg-gl-card p-4">
+      <div className="mb-1 flex items-center gap-2 text-sm text-gl-text-subtle">
+        <Icon className={`h-4 w-4 ${iconClass}`} aria-hidden />
+        <span>{label}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 export default function ProjectDetailsModal({ project, onClose }: ProjectDetailsModalProps) {
-  const {  } = useDashboardStore();
-  const { theme, textPrimary, textSecondary } = useTheme();
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [selectedPipeline, setSelectedPipeline] = useState<Pipeline | null>(null);
   // Id of the project whose pipelines are loaded.
@@ -67,192 +85,124 @@ export default function ProjectDetailsModal({ project, onClose }: ProjectDetails
 
   return (
     <>
-      {/* Backdrop overlay */}
-      <div
-        className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs"
-        onClick={onClose}
-      />
-      {/* Modal container */}
-      <div className="fixed inset-0 z-40 flex items-center justify-center p-0 sm:p-4 pointer-events-none">
-
+      <div className="fixed inset-0 z-40 bg-black/50" onClick={onClose} />
+      <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-0 sm:p-4">
         <div
-          className={`sm:rounded-xl w-full max-w-7xl h-dvh sm:h-auto sm:max-h-[90vh] overflow-y-auto pointer-events-auto ${
-            theme === 'light' ? 'bg-white border border-[#d2d2d7] shadow-2xl' : 'bg-zinc-900 border border-zinc-800'
-          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={project.name}
+          className="pointer-events-auto h-dvh w-full max-w-7xl overflow-y-auto border border-gl-border bg-gl-raised shadow-lg sm:h-auto sm:max-h-[90vh] sm:rounded-lg"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
-          <div className={`sticky top-0 z-10 p-4 sm:p-6 flex items-center justify-between gap-3 ${
-            theme === 'light' ? 'bg-white border-b border-[#d2d2d7]/50' : 'bg-zinc-900 border-b border-zinc-800'
-          }`}>
-            <div className="flex items-center gap-4">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-gl-border bg-gl-raised p-4 sm:px-6">
+            <div className="flex min-w-0 items-center gap-3">
               {project.avatar_url ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={project.avatar_url} alt={project.name} className="w-16 h-16 rounded-lg" />
+                <img src={project.avatar_url} alt="" className="h-10 w-10 shrink-0 rounded-md border border-gl-border" />
               ) : (
-                <div className="w-16 h-16 rounded-lg bg-linear-to-br from-orange-500 to-red-600 flex items-center justify-center">
-                  <span className="text-white font-bold text-2xl">
-                    {project.name.charAt(0).toUpperCase()}
-                  </span>
+                <div
+                  aria-hidden
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-gl-border bg-gl-subtle text-lg font-semibold text-gl-text-subtle"
+                >
+                  {project.name.charAt(0).toUpperCase()}
                 </div>
               )}
-              <div>
-                <h2 className={`text-2xl font-bold ${textPrimary}`}>{project.name}</h2>
-                <p className={`text-sm ${textSecondary}`}>{project.namespace.name}</p>
-                <p className={`text-xs font-mono mt-1 ${textSecondary}`}>{project.path_with_namespace}</p>
+              <div className="min-w-0">
+                <h2 className="truncate text-xl font-semibold text-gl-text">{project.name}</h2>
+                <p className="truncate text-sm text-gl-text-subtle">
+                  {project.namespace.name}
+                  <span className="mx-1.5 text-gl-text-muted">/</span>
+                  <span className="font-mono text-xs">{project.path_with_namespace}</span>
+                </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1">
               <a
                 href={project.web_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="p-2 text-zinc-400 hover:text-white transition-colors"
+                aria-label="Open in GitLab"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text"
               >
-                <ExternalLink className="w-5 h-5" />
+                <ExternalLink className="h-4 w-4" aria-hidden />
               </a>
               <button
+                type="button"
                 onClick={onClose}
-                className={`p-2 max-sm:p-2.5 shrink-0 transition-colors ${
-                  theme === 'light' ? 'text-[#86868b] hover:text-[#1d1d1f]' : 'text-zinc-400 hover:text-white'
-                }`}
+                aria-label="Close"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text"
               >
-                <X className="w-5 h-5" />
+                <X className="h-4 w-4" aria-hidden />
               </button>
             </div>
           </div>
 
           {/* Project Info */}
-          <div className={`p-4 sm:p-6 border-b ${
-            theme === 'light' ? 'border-[#d2d2d7]/50 bg-[#f5f5f7]/50' : 'border-zinc-800 bg-zinc-800/50'
-          }`}>
-            {project.description && (
-              <p className={`mb-4 ${textSecondary}`}>{project.description}</p>
-            )}
+          <div className="border-b border-gl-border bg-gl-subtle p-4 sm:px-6">
+            {project.description && <p className="mb-4 text-gl-text-subtle">{project.description}</p>}
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-white border border-[#d2d2d7]/50' : 'bg-zinc-900'
-              }`}>
-                <div className={`flex items-center gap-2 text-sm mb-1 ${textSecondary}`}>
-                  <Star className="w-4 h-4" />
-                  <span>Stars</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{project.star_count}</p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-white border border-[#d2d2d7]/50' : 'bg-zinc-900'
-              }`}>
-                <div className={`flex items-center gap-2 text-sm mb-1 ${textSecondary}`}>
-                  <GitFork className="w-4 h-4" />
-                  <span>Forks</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{project.forks_count}</p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-white border border-[#d2d2d7]/50' : 'bg-zinc-900'
-              }`}>
-                <div className={`flex items-center gap-2 text-sm mb-1 ${textSecondary}`}>
-                  <GitBranch className="w-4 h-4" />
-                  <span>Pipelines</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <StatTile icon={Star} label="Stars">
+                <p className="tabular text-2xl font-semibold text-gl-text">{project.star_count}</p>
+              </StatTile>
+              <StatTile icon={GitFork} label="Forks">
+                <p className="tabular text-2xl font-semibold text-gl-text">{project.forks_count}</p>
+              </StatTile>
+              <StatTile icon={GitBranch} label="Pipelines">
+                <p className="tabular text-2xl font-semibold text-gl-text">
                   {pipelineTotal === null ? '—' : pipelineTotal.toLocaleString()}
                 </p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-white border border-[#d2d2d7]/50' : 'bg-zinc-900'
-              }`}>
-                <div className={`flex items-center gap-2 text-sm mb-1 ${textSecondary}`}>
-                  <Clock className="w-4 h-4" />
-                  <span>Last Activity</span>
-                </div>
-                <p className={`text-sm font-medium ${textPrimary}`}>
-                  {formatRelativeTime(project.last_activity_at)}
-                </p>
-              </div>
+              </StatTile>
+              <StatTile icon={Clock} label="Last Activity">
+                <p className="tabular text-sm font-medium text-gl-text">{formatRelativeTime(project.last_activity_at)}</p>
+              </StatTile>
             </div>
           </div>
 
           {/* Pipeline Stats */}
-          <div className={`p-4 sm:p-6 border-b ${theme === 'light' ? 'border-[#d2d2d7]/50' : 'border-zinc-800'}`}>
-            <h3 className={`text-lg font-semibold mb-4 ${textPrimary}`}>Pipeline Statistics</h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-blue-50 border border-blue-200' : 'bg-blue-500/10 border border-blue-500/20'
-              }`}>
-                <div className="flex items-center gap-2 text-blue-500 text-sm mb-1">
-                  <Activity className="w-4 h-4" />
-                  <span>Running</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{stats.running}</p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-green-50 border border-green-200' : 'bg-green-500/10 border border-green-500/20'
-              }`}>
-                <div className="flex items-center gap-2 text-green-500 text-sm mb-1">
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Success</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{stats.success}</p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-red-50 border border-red-200' : 'bg-red-500/10 border border-red-500/20'
-              }`}>
-                <div className="flex items-center gap-2 text-red-500 text-sm mb-1">
-                  <XCircle className="w-4 h-4" />
-                  <span>Failed</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{stats.failed}</p>
-              </div>
-              <div className={`rounded-lg p-4 ${
-                theme === 'light' ? 'bg-purple-50 border border-purple-200' : 'bg-purple-500/10 border border-purple-500/20'
-              }`}>
-                <div className="flex items-center gap-2 text-purple-500 text-sm mb-1">
-                  <GitBranch className="w-4 h-4" />
-                  <span>Total</span>
-                </div>
-                <p className={`text-2xl font-bold ${textPrimary}`}>{stats.total}</p>
-              </div>
+          <div className="border-b border-gl-border p-4 sm:px-6">
+            <h3 className="mb-3 text-base font-semibold text-gl-text">Pipeline Statistics</h3>
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <StatTile icon={Activity} label="Running" iconClass="text-gl-info">
+                <p className="tabular text-2xl font-semibold text-gl-text">{stats.running}</p>
+              </StatTile>
+              <StatTile icon={CheckCircle} label="Success" iconClass="text-gl-success">
+                <p className="tabular text-2xl font-semibold text-gl-text">{stats.success}</p>
+              </StatTile>
+              <StatTile icon={XCircle} label="Failed" iconClass="text-gl-danger">
+                <p className="tabular text-2xl font-semibold text-gl-text">{stats.failed}</p>
+              </StatTile>
+              <StatTile icon={GitBranch} label="Total">
+                <p className="tabular text-2xl font-semibold text-gl-text">{stats.total}</p>
+              </StatTile>
             </div>
           </div>
 
           {/* Recent Pipelines */}
-          <div className="p-6">
-            <h3 className={`text-lg font-semibold mb-4 ${textPrimary}`}>
-              Recent Pipelines ({pipelines.length})
-            </h3>
+          <div className="p-4 sm:px-6">
+            <h3 className="mb-3 text-base font-semibold text-gl-text">Recent Pipelines ({pipelines.length})</h3>
 
             {loading ? (
-              <div className="text-center py-12">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto"></div>
-                <p className={`mt-4 ${textSecondary}`}>Loading pipelines...</p>
+              <div className="py-12 text-center">
+                <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-gl-border border-t-gl-blue" />
+                <p className="mt-4 text-gl-text-subtle">Loading pipelines...</p>
               </div>
             ) : pipelines.length === 0 ? (
-              <div className="text-center py-12">
-                <GitBranch className={`w-16 h-16 mx-auto mb-4 ${
-                  theme === 'light' ? 'text-[#86868b]' : 'text-zinc-700'
-                }`} />
-                <p className={textSecondary}>No pipelines found</p>
+              <div className="rounded-lg border border-gl-border py-12 text-center">
+                <GitBranch className="mx-auto mb-3 h-10 w-10 text-gl-text-muted" aria-hidden />
+                <p className="text-gl-text-subtle">No pipelines found</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
                 {pipelines.slice(0, 12).map((pipeline) => (
-                  <PipelineCard
-                    key={pipeline.id}
-                    pipeline={pipeline}
-                    onClick={() => setSelectedPipeline(pipeline)}
-                  />
+                  <PipelineCard key={pipeline.id} pipeline={pipeline} onClick={() => setSelectedPipeline(pipeline)} />
                 ))}
               </div>
             )}
 
             {pipelines.length > 12 && (
-              <div className="text-center mt-6">
-                <p className="text-zinc-500 text-sm">
-                  Showing 12 of {pipelines.length} pipelines
-                </p>
-              </div>
+              <p className="mt-6 text-center text-sm text-gl-text-subtle">Showing 12 of {pipelines.length} pipelines</p>
             )}
           </div>
         </div>

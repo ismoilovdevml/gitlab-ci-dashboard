@@ -6,6 +6,7 @@ import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { cacheHelpers } from '@/lib/db/redis';
 import { checkOrgAccess } from '@/lib/org/scope';
 import { csrfRequest, TEST_SESSION_SECRET } from '@/lib/testing/csrf';
+import { lookup } from 'node:dns/promises';
 
 jest.mock('@/lib/db/scoped-prisma', () => ({
   getOrgPrisma: jest.fn(),
@@ -18,6 +19,8 @@ jest.mock('@/lib/db/redis', () => ({
   },
 }));
 
+jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
+
 jest.mock('@/lib/org/scope', () => ({
   checkOrgAccess: jest.fn(),
 }));
@@ -26,6 +29,7 @@ const mockGetOrgPrisma = getOrgPrisma as jest.Mock;
 const mockGetOrSet = cacheHelpers.getOrSet as jest.Mock;
 const mockInvalidate = cacheHelpers.invalidate as jest.Mock;
 const mockCheckOrgAccess = checkOrgAccess as jest.Mock;
+const mockLookup = lookup as unknown as jest.Mock;
 
 const BOT_TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
 const SLACK_URL = 'https://hooks.slack.com/services/T000/B000/SLACKSECRETVALUE1234';
@@ -95,6 +99,7 @@ describe('/api/channels', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
     consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
       jest.spyOn(console, level).mockImplementation(() => undefined)
     );
@@ -263,6 +268,40 @@ describe('/api/channels', () => {
       expect(db.alertChannel.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['the cloud metadata address', 'http://169.254.169.254/latest/meta-data/'],
+      ['loopback', 'http://127.0.0.1:6379/'],
+      ['an IPv6 loopback', 'http://[::1]/hook'],
+      ['an RFC 1918 address', 'https://10.1.2.3/hook'],
+    ])('rejects a webhook URL pointing at %s', async (_, webhookUrl) => {
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl } });
+
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/private or local network/);
+      expect(db.alertChannel.update).not.toHaveBeenCalled();
+      expect(db.alertChannel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a hostname that resolves to a private address', async () => {
+      mockLookup.mockResolvedValue([{ address: '192.168.0.10', family: 4 }]);
+      const res = await post({ type: 'webhook', enabled: true, config: { url: 'https://intranet.example/hook' } });
+
+      expect(res.status).toBe(400);
+      expect(mockLookup).toHaveBeenCalledWith('intranet.example', { all: true, verbatim: true });
+    });
+
+    it('accepts an intranet webhook with ALLOW_PRIVATE_WEBHOOK_TARGETS=true', async () => {
+      process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS = 'true';
+      try {
+        rows = [];
+        const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: 'http://10.0.0.5/hooks/x' } });
+        expect(res.status).toBe(200);
+        expect(rows).toHaveLength(1);
+      } finally {
+        delete process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS;
+      }
+    });
+
     it('rejects a bad Telegram chat id', async () => {
       const res = await post({ type: 'telegram', enabled: true, config: { botToken: BOT_TOKEN, chatId: 'not-a-chat' } });
 
@@ -337,4 +376,57 @@ describe('/api/channels', () => {
       expect(db.alertChannel.delete).not.toHaveBeenCalled();
     });
   });
+
+  describe('secrets at rest', () => {
+    const originalKey = process.env.TOKEN_ENCRYPTION_KEY;
+
+    beforeEach(() => {
+      process.env.TOKEN_ENCRYPTION_KEY = 'channels-route-test-key';
+    });
+
+    afterEach(() => {
+      if (originalKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = originalKey;
+    });
+
+    it('stores new secrets encrypted and still masks them with a hint', async () => {
+      rows = [];
+
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: SLACK_URL, channel: '#ci' } });
+
+      expect(res.status).toBe(200);
+      const stored = rows[0].config;
+      expect(String(stored.webhookUrl)).toMatch(/^sec:/);
+      expect(stored.channel).toBe('#ci');
+      expect(JSON.stringify(rows)).not.toContain('SLACKSECRETVALUE');
+      expect((await res.json()).config).toEqual({ webhookUrl: '***1234', channel: '#ci' });
+
+      const list = await (await GET()).json();
+      expect(list.channels[0].config).toEqual({ webhookUrl: '***1234', channel: '#ci' });
+    });
+
+    it('keeps an encrypted secret on a masked round trip', async () => {
+      rows = [];
+      await post({ type: 'telegram', enabled: true, config: { botToken: BOT_TOKEN, chatId: '-100123' } });
+      const sealedBefore = rows[0].config.botToken;
+
+      const res = await post({ type: 'telegram', enabled: false, config: { botToken: '***Dsaw', chatId: '-100123' } });
+
+      expect(res.status).toBe(200);
+      const after = String(rows[0].config.botToken);
+      expect(after).toMatch(/^sec:/);
+      expect(after).not.toContain(BOT_TOKEN);
+      const { decryptSecret } = jest.requireActual('@/lib/gitlab/token');
+      expect(decryptSecret(after)).toBe(BOT_TOKEN);
+      expect(decryptSecret(String(sealedBefore))).toBe(BOT_TOKEN);
+    });
+
+    it('encrypts a legacy plain-text secret the next time the channel is saved', async () => {
+      const res = await post({ type: 'slack', enabled: true, config: { webhookUrl: '', channel: '#ci' } });
+
+      expect(res.status).toBe(200);
+      expect(String(rows.find((r) => r.type === 'slack')!.config.webhookUrl)).toMatch(/^sec:/);
+    });
+  });
 });
+

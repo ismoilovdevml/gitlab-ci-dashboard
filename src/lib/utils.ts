@@ -25,10 +25,14 @@ export function formatDuration(seconds: number | null): string {
 }
 
 export function formatRelativeTime(date: string): string {
-  const now = new Date();
   const target = new Date(date);
-  const diffInSeconds = Math.floor((now.getTime() - target.getTime()) / 1000);
+  const time = target.getTime();
+  if (Number.isNaN(time)) return '—';
 
+  // Clamp future timestamps (clock skew between browser and GitLab) to "just now".
+  const diffInSeconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+
+  if (diffInSeconds < 1) return 'just now';
   if (diffInSeconds < 60) return `${diffInSeconds}s ago`;
   if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)}m ago`;
   if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)}h ago`;
@@ -43,27 +47,32 @@ export function formatPercentage(value: number): string {
   return `${rounded}`;
 }
 
+/** Pajamas status pill classes (text + background + border) for a pipeline/job status. */
 export function getStatusColor(status: string): string {
   switch (status) {
     case 'success':
-      return 'text-green-500 bg-green-500/10 border-green-500/20';
+    case 'passed':
+      return 'text-gl-success bg-gl-success-bg border-gl-success/30';
     case 'failed':
-      return 'text-red-500 bg-red-500/10 border-red-500/20';
+      return 'text-gl-danger bg-gl-danger-bg border-gl-danger/30';
     case 'running':
-      return 'text-blue-500 bg-blue-500/10 border-blue-500/20';
+      return 'text-gl-info bg-gl-info-bg border-gl-info/30';
     case 'pending':
+    case 'waiting_for_resource':
+    case 'preparing':
+    case 'scheduled':
+      return 'text-gl-warning bg-gl-warning-bg border-gl-warning/30';
     case 'created':
-      return 'text-yellow-500 bg-yellow-500/10 border-yellow-500/20';
     case 'canceled':
+    case 'canceling':
     case 'skipped':
-      return 'text-gray-500 bg-gray-500/10 border-gray-500/20';
     case 'manual':
-      return 'text-purple-500 bg-purple-500/10 border-purple-500/20';
     default:
-      return 'text-gray-500 bg-gray-500/10 border-gray-500/20';
+      return 'text-gl-neutral bg-gl-neutral-bg border-gl-neutral/30';
   }
 }
 
+/** Plain-text status glyph, for places that cannot render the StatusIcon SVG (exports, titles). */
 export function getStatusIcon(status: string): string {
   switch (status) {
     case 'success':
@@ -86,12 +95,15 @@ export function getStatusIcon(status: string): string {
   }
 }
 
-export function formatBytes(bytes: number): string {
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
+
+/** Human-readable size. Missing, negative or non-numeric input renders as an em dash. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes === 0) return '0 B';
 
   const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(k)), 0), BYTE_UNITS.length - 1);
 
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${BYTE_UNITS[i]}`;
 }

@@ -499,7 +499,33 @@ class LogParser {
   }
 }
 
-export function parseJobLog(raw: string): ParsedLog {
+/**
+ * GitLab Runner 17+ prefixes every trace line with a timestamp, a stream id and
+ * the stream type (`2026-12-06T07:26:06.465082Z 00O `). A `+` instead of the
+ * trailing space marks a line that continues the previous one. GitLab's own log
+ * view drops the prefix and joins continuations; do the same so sections,
+ * colours and line numbers match the classic format.
+ */
+const TIMESTAMP_PREFIX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z [0-9a-f]{2}[OE]([ +])/;
+
+export function stripTraceTimestamps(raw: string): string {
+  if (!TIMESTAMP_PREFIX.test(raw)) return raw;
+  const out: string[] = [];
+  for (const line of raw.split('\n')) {
+    const match = TIMESTAMP_PREFIX.exec(line);
+    if (!match) {
+      out.push(line);
+      continue;
+    }
+    const content = line.slice(match[0].length);
+    if (match[1] === '+' && out.length > 0) out[out.length - 1] += content;
+    else out.push(content);
+  }
+  return out.join('\n');
+}
+
+export function parseJobLog(trace: string): ParsedLog {
+  const raw = stripTraceTimestamps(trace);
   const parser = new LogParser();
   const rows = raw.split('\n');
   if (rows[rows.length - 1] === '') rows.pop();
@@ -511,13 +537,20 @@ export function parseJobLog(raw: string): ParsedLog {
 let checkpoint: { prefix: string; parser: LogParser } | null = null;
 let cached: { raw: string; parsed: ParsedLog } | null = null;
 
+/** Drops the remembered trace so nothing from one session survives into the next. */
+export function resetLogParserCache(): void {
+  checkpoint = null;
+  cached = null;
+}
+
 /**
  * Same result as `parseJobLog`, but a trace that only grew since the previous call (a running job
  * being polled) is parsed from where the last call stopped instead of from the start. The last
  * trace is also memoized, since the inline log tab and the full viewer render the same one.
  */
-export function parseJobLogCached(raw: string): ParsedLog {
-  if (cached?.raw === raw) return cached.parsed;
+export function parseJobLogCached(trace: string): ParsedLog {
+  if (cached?.raw === trace) return cached.parsed;
+  const raw = stripTraceTimestamps(trace);
 
   let parser: LogParser;
   let offset: number;
@@ -537,7 +570,7 @@ export function parseJobLogCached(raw: string): ParsedLog {
   if (completeEnd < raw.length) parser.feed(raw.slice(completeEnd));
 
   const parsed = parser.finish();
-  cached = { raw, parsed };
+  cached = { raw: trace, parsed };
   return parsed;
 }
 

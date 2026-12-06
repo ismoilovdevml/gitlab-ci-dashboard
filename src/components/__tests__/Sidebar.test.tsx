@@ -1,28 +1,20 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import axios from 'axios';
 import Sidebar from '../Sidebar';
+import { clearClientSessionState } from '@/lib/session-reset';
+import { clearCsrfToken } from '@/lib/api/csrf-client';
 
+const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
 }));
 
-jest.mock('next/image', () => ({
-  __esModule: true,
-  // eslint-disable-next-line @next/next/no-img-element
-  default: (props: { src: string; alt: string }) => <img src={props.src} alt={props.alt} />,
-}));
+jest.mock('@/lib/session-reset', () => ({ clearClientSessionState: jest.fn() }));
 
-jest.mock('@/hooks/useTheme', () => ({
-  useTheme: () => ({
-    theme: 'dark',
-    sidebar: '',
-    sidebarItem: '',
-    textPrimary: '',
-    textMuted: '',
-  }),
-}));
-
-jest.mock('@/store/dashboard-store', () => ({
-  useDashboardStore: () => ({}),
+jest.mock('@/lib/api/csrf-client', () => ({
+  withCsrf: <T,>(request: (headers: Record<string, string>) => Promise<T>) =>
+    request({ 'x-csrf-token': 'csrf-test' }),
+  clearCsrfToken: jest.fn(),
 }));
 
 jest.mock('@/lib/gitlab-api', () => ({
@@ -53,6 +45,7 @@ const MENU_LABELS = [
 
 describe('Sidebar', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     global.fetch = jest.fn().mockResolvedValue({
       json: () => Promise.resolve(null),
     }) as unknown as typeof fetch;
@@ -85,6 +78,37 @@ describe('Sidebar', () => {
       await waitFor(() => expect(screen.getByText('Connected to GitLab')).toBeInTheDocument());
     },
   );
+
+  it('clears the client session state before going to the login page on logout', async () => {
+    (axios.get as jest.Mock).mockResolvedValueOnce({
+      data: { authenticated: true, user: { username: 'alice', role: 'admin' } },
+    });
+    render(<Sidebar activeTab="overview" onTabChange={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Logout' }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/login'));
+    expect(axios.post).toHaveBeenCalledWith('/api/auth/logout', null, { headers: { 'x-csrf-token': 'csrf-test' } });
+    expect(clearCsrfToken).toHaveBeenCalled();
+    const resetOrder = (clearClientSessionState as jest.Mock).mock.invocationCallOrder[0];
+    expect(resetOrder).toBeLessThan(mockPush.mock.invocationCallOrder[0]);
+  });
+
+  it('stays on the page when the logout request fails', async () => {
+    (axios.get as jest.Mock).mockResolvedValueOnce({
+      data: { authenticated: true, user: { username: 'alice', role: 'admin' } },
+    });
+    (axios.post as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    render(<Sidebar activeTab="overview" onTabChange={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Logout' }));
+
+    await waitFor(() => expect(consoleError).toHaveBeenCalled());
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(clearClientSessionState).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
 
   describe('mobile drawer', () => {
     const renderSidebar = async (onTabChange = jest.fn()) => {

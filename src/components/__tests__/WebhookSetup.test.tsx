@@ -3,12 +3,9 @@ import WebhookSetup from '../WebhookSetup';
 
 const mockAddNotification = jest.fn();
 
-jest.mock('@/hooks/useTheme', () => ({
-  useTheme: () => ({ theme: 'dark', card: '', textPrimary: '', textSecondary: '' }),
-}));
-
 jest.mock('@/store/dashboard-store', () => ({
-  useDashboardStore: () => ({ addNotification: mockAddNotification }),
+  useDashboardStore: (selector: (state: object) => unknown) =>
+    selector({ theme: 'dark', addNotification: mockAddNotification }),
 }));
 
 const ORG_URL = 'https://ci.example.com/api/webhook/gitlab?org=org123';

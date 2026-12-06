@@ -3,9 +3,12 @@ import {
   sendSlackAlert,
   sendTelegramAlert,
   type AlertMessage,
+  type SendOptions,
   type TelegramConfig,
   type WebhookUrlConfig,
 } from './senders';
+import { allowPrivateWebhookTargets, assertPublicUrl, UnsafeTargetError } from '@/lib/net/ssrf';
+import { ChannelSecretError, openChannelConfig } from './channel-config';
 
 export * from './senders';
 export * from './channel-config';
@@ -68,18 +71,55 @@ export function parseWebhookUrlConfig(config: unknown): WebhookUrlConfig {
   return { webhookUrl: webhookUrl(asRecord(config)) };
 }
 
-/** Validate a stored channel config and send one alert through it. */
+/**
+ * Throw ChannelConfigError unless the webhook URL resolves to a public
+ * address. ALLOW_PRIVATE_WEBHOOK_TARGETS=true skips the check for intranet
+ * chat servers.
+ */
+export async function assertWebhookTargetAllowed(url: string): Promise<void> {
+  if (allowPrivateWebhookTargets()) return;
+  try {
+    await assertPublicUrl(url);
+  } catch (error) {
+    if (error instanceof UnsafeTargetError) {
+      throw new ChannelConfigError(
+        `Webhook URL is not allowed: ${error.message}. Set ALLOW_PRIVATE_WEBHOOK_TARGETS=true to allow intranet targets.`
+      );
+    }
+    throw error;
+  }
+}
+
+async function parseDeliverableWebhook(config: unknown): Promise<WebhookUrlConfig> {
+  const parsed = parseWebhookUrlConfig(config);
+  // Checked at send time too: a hostname can be re-pointed after the channel was saved.
+  await assertWebhookTargetAllowed(parsed.webhookUrl);
+  return parsed;
+}
+
+function openStoredConfig(type: DeliverableChannelType, stored: unknown): Record<string, unknown> {
+  try {
+    return openChannelConfig(type, stored);
+  } catch (error) {
+    if (error instanceof ChannelSecretError) throw new ChannelConfigError(error.message);
+    throw error;
+  }
+}
+
+/** Decrypt and validate a stored channel config and send one alert through it. */
 export async function sendChannelAlert(
   type: DeliverableChannelType,
-  config: unknown,
-  alert: AlertMessage
+  storedConfig: unknown,
+  alert: AlertMessage,
+  options?: SendOptions
 ): Promise<void> {
+  const config = openStoredConfig(type, storedConfig);
   switch (type) {
     case 'telegram':
-      return sendTelegramAlert(parseTelegramConfig(config), alert);
+      return sendTelegramAlert(parseTelegramConfig(config), alert, options);
     case 'slack':
-      return sendSlackAlert(parseWebhookUrlConfig(config), alert);
+      return sendSlackAlert(await parseDeliverableWebhook(config), alert, options);
     case 'discord':
-      return sendDiscordAlert(parseWebhookUrlConfig(config), alert);
+      return sendDiscordAlert(await parseDeliverableWebhook(config), alert, options);
   }
 }
