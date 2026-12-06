@@ -50,6 +50,9 @@ export default function PipelineStatistics({ stats, titleSuffix = '' }: Pipeline
               paddingAngle={1}
               stroke="var(--gl-card)"
               dataKey="value"
+              // The list refreshes every few seconds; re-running the sweep
+              // animation each time leaves the ring half drawn most of the time.
+              isAnimationActive={false}
             >
               {chartData.map((entry) => (
                 <Cell key={entry.name} fill={entry.color} />
