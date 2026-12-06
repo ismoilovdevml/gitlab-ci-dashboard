@@ -115,6 +115,19 @@ describe('shared Redis client', () => {
     mockClient.status = 'ready';
     expect(db.isRedisDown()).toBe(false);
   });
+
+  it('the exported redis value rejects commands at once during an outage', async () => {
+    const { db } = await loadModules();
+    mockClient.get.mockResolvedValue('v');
+    await expect(db.redis.get('k')).resolves.toBe('v');
+
+    mockClient.status = 'reconnecting';
+    await expect(db.redis.get('k')).rejects.toBeInstanceOf(db.RedisUnavailableError);
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    // Event methods still reach the client.
+    expect(() => db.redis.on('ready', () => {})).not.toThrow();
+    expect(db.redis.status).toBe('reconnecting');
+  });
 });
 
 describe('cacheHelpers', () => {

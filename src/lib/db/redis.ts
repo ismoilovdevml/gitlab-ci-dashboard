@@ -123,18 +123,6 @@ export function isRedisDown(): boolean {
   return client !== undefined && DOWN_STATES.has(client.status);
 }
 
-/**
- * The shared client as a value. Property access creates the connection on first use, so
- * `import { redis }` stays side-effect free.
- */
-export const redis: Redis = new Proxy({} as Redis, {
-  get(_target, prop) {
-    const client = getRedis();
-    const value = Reflect.get(client, prop, client);
-    return typeof value === 'function' ? value.bind(client) : value;
-  },
-});
-
 /** Error thrown into callers' fallbacks when Redis is skipped because it is down. */
 export class RedisUnavailableError extends Error {
   constructor() {
@@ -142,6 +130,31 @@ export class RedisUnavailableError extends Error {
     this.name = 'RedisUnavailableError';
   }
 }
+
+// Client methods that are not Redis commands and keep working during an outage.
+const NON_COMMAND_METHODS = new Set<PropertyKey>([
+  'on', 'once', 'off', 'addListener', 'prependListener', 'prependOnceListener', 'removeListener',
+  'removeAllListeners', 'emit', 'listeners', 'listenerCount', 'eventNames',
+  'connect', 'disconnect', 'quit', 'duplicate',
+]);
+
+/**
+ * The shared client as a value. Property access creates the connection on first use, so
+ * `import { redis }` stays side-effect free. During a known outage commands reject at once
+ * with RedisUnavailableError instead of sitting in the offline queue until the next
+ * reconnect attempt gives up, so callers' fallbacks run immediately.
+ */
+export const redis: Redis = new Proxy({} as Redis, {
+  get(_target, prop) {
+    const client = getRedis();
+    const value = Reflect.get(client, prop, client);
+    if (typeof value !== 'function') return value;
+    if (isRedisDown() && !NON_COMMAND_METHODS.has(prop)) {
+      return () => Promise.reject(new RedisUnavailableError());
+    }
+    return value.bind(client);
+  },
+});
 
 /** Returns the shared client, or throws RedisUnavailableError during a known outage. */
 export function availableRedis(): Redis {
