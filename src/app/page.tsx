@@ -1,123 +1,95 @@
 'use client';
 
-import { useEffect, lazy, Suspense } from 'react';
+import { useEffect, lazy, Suspense, type ComponentType } from 'react';
+import { Moon, Sun } from 'lucide-react';
 import Sidebar from '@/components/Sidebar';
 import Overview from '@/components/Overview';
 import NotificationToast from '@/components/NotificationToast';
+import { isTabId, tabLabel } from '@/components/layout/nav-items';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { useConfigLoader } from '@/hooks/useConfigLoader';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
+import { useThemeClass } from '@/hooks/useThemeClass';
 
 // Lazy load heavy components
-const PipelinesTab = lazy(() => import('@/components/PipelinesTab'));
-const ProjectsTab = lazy(() => import('@/components/ProjectsTab'));
-const RunnersTab = lazy(() => import('@/components/RunnersTab'));
-const AnalyticsTab = lazy(() => import('@/components/analytics/AnalyticsTab'));
-const ArtifactsTab = lazy(() => import('@/components/ArtifactsTab'));
-const ContainerRegistryTab = lazy(() => import('@/components/ContainerRegistryTab'));
-const AlertingTab = lazy(() => import('@/components/AlertingTab'));
-const SettingsTab = lazy(() => import('@/components/SettingsTab'));
+const LAZY_TABS: Record<string, ComponentType> = {
+  pipelines: lazy(() => import('@/components/PipelinesTab')),
+  projects: lazy(() => import('@/components/ProjectsTab')),
+  runners: lazy(() => import('@/components/RunnersTab')),
+  analytics: lazy(() => import('@/components/analytics/AnalyticsTab')),
+  artifacts: lazy(() => import('@/components/ArtifactsTab')),
+  registry: lazy(() => import('@/components/ContainerRegistryTab')),
+  alerting: lazy(() => import('@/components/AlertingTab')),
+  settings: lazy(() => import('@/components/SettingsTab')),
+};
 
-export default function Home() {
-  const { theme, activeTab, setActiveTab } = useDashboardStore();
-
-  // Load config from database on mount (ALL PAGES)
-  useConfigLoader();
-
-  // Load and sync user preferences with database
-  useUserPreferences();
-
-  // Enable pipeline alerts monitoring (DISABLED - using webhooks now for instant alerts)
-
-  useEffect(() => {
-    // Set theme attribute and class for proper styling
-    document.documentElement.setAttribute('data-theme', theme);
-
-    // Apply theme class to html element
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-      document.documentElement.classList.remove('light');
-    } else {
-      document.documentElement.classList.add('light');
-      document.documentElement.classList.remove('dark');
-    }
-  }, [theme]);
-
-  // const handleNavigate = (tab: string) => {
-  //   setActiveTab(tab);
-  // };
-
-  const LoadingSpinner = () => (
-    <div className="flex items-center justify-center h-64">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500"></div>
+function LoadingSpinner() {
+  return (
+    <div className="flex items-center justify-center h-64" role="status" aria-label="Loading">
+      <div className="h-8 w-8 rounded-full border-2 border-gl-border border-t-gl-blue animate-spin" />
     </div>
   );
+}
 
-  const renderContent = () => {
-    switch (activeTab) {
-      case 'overview':
-        return <Overview />;
-      case 'pipelines':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <PipelinesTab />
-          </Suspense>
-        );
-      case 'projects':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <ProjectsTab />
-          </Suspense>
-        );
-      case 'runners':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <RunnersTab />
-          </Suspense>
-        );
-      case 'analytics':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <AnalyticsTab />
-          </Suspense>
-        );
-      case 'artifacts':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <ArtifactsTab />
-          </Suspense>
-        );
-      case 'registry':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <ContainerRegistryTab />
-          </Suspense>
-        );
-      case 'alerting':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <AlertingTab />
-          </Suspense>
-        );
-      case 'settings':
-        return (
-          <Suspense fallback={<LoadingSpinner />}>
-            <SettingsTab />
-          </Suspense>
-        );
-      default:
-        return <Overview />;
-    }
-  };
+function TabContent({ tab }: { tab: string }) {
+  const Tab = LAZY_TABS[tab];
+  if (!Tab) return <Overview />;
+  return (
+    <Suspense fallback={<LoadingSpinner />}>
+      <Tab />
+    </Suspense>
+  );
+}
+
+export default function Home() {
+  const activeTab = useDashboardStore((s) => s.activeTab);
+  const setActiveTab = useDashboardStore((s) => s.setActiveTab);
+  const setTheme = useDashboardStore((s) => s.setTheme);
+  const theme = useThemeClass();
+
+  // Load preferences from the database (one shared request) and keep them saved.
+  useConfigLoader();
+  useUserPreferences();
+
+  // Deep links such as the manifest shortcuts (/?tab=pipelines) pick the tab once,
+  // then the parameter is dropped so a reload keeps the tab the user moved to.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const tab = url.searchParams.get('tab');
+    if (tab === null) return;
+    if (isTabId(tab)) setActiveTab(tab);
+    url.searchParams.delete('tab');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [setActiveTab]);
+
+  const nextTheme = theme === 'dark' ? 'light' : 'dark';
 
   return (
-    <div className={`flex h-screen max-lg:h-dvh transition-colors duration-300 ${
-      theme === 'light' ? 'bg-gray-50' : 'bg-zinc-950'
-    }`}>
+    <div className="flex h-screen max-lg:h-dvh max-lg:pt-14 bg-gl-canvas">
       <Sidebar activeTab={activeTab} onTabChange={setActiveTab} />
-      <main className="flex-1 min-w-0 overflow-auto max-lg:pt-14">
-        <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
-          {renderContent()}
+      <main className="flex-1 min-w-0 overflow-auto">
+        <div className="sticky top-0 z-20 h-12 flex items-center gap-2 px-4 sm:px-6 border-b border-gl-border bg-gl-canvas/95 backdrop-blur">
+          <nav aria-label="Breadcrumb" className="flex-1 min-w-0">
+            <ol className="flex items-center gap-2 text-sm min-w-0">
+              <li className="shrink-0 text-gl-text-subtle">CI/CD Dashboard</li>
+              <li aria-hidden="true" className="text-gl-text-muted">/</li>
+              <li aria-current="page" className="truncate font-semibold text-gl-text">
+                {tabLabel(activeTab)}
+              </li>
+            </ol>
+          </nav>
+          <button
+            type="button"
+            onClick={() => setTheme(nextTheme)}
+            aria-label={`Switch to ${nextTheme} theme`}
+            title={`Switch to ${nextTheme} theme`}
+            className="w-8 h-8 shrink-0 flex items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+        <div className="max-w-7xl mx-auto p-4 sm:p-6">
+          <TabContent tab={activeTab} />
         </div>
       </main>
       <NotificationToast />
