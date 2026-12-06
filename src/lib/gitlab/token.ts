@@ -8,6 +8,19 @@ const TOKEN_SALT = 'gitlab-ci-dashboard-token-v1';
 
 let legacyKeyWarned = false;
 
+// scrypt is deliberately slow (tens of ms of blocking CPU). The key only depends on the
+// secret, so derive it once per secret value instead of on every encrypt/decrypt.
+const derivedKeys = new Map<string, Buffer>();
+
+function deriveKey(secret: string): Buffer {
+  let key = derivedKeys.get(secret);
+  if (!key) {
+    key = scryptSync(secret, TOKEN_SALT, 32);
+    derivedKeys.set(secret, key);
+  }
+  return key;
+}
+
 function getTokenEncryptionKey(): Buffer | null {
   let secret = process.env.TOKEN_ENCRYPTION_KEY;
   if (!secret && process.env.LICENSE_ENCRYPTION_KEY) {
@@ -21,7 +34,7 @@ function getTokenEncryptionKey(): Buffer | null {
     }
   }
   if (!secret) return null;
-  return scryptSync(secret, TOKEN_SALT, 32);
+  return deriveKey(secret);
 }
 
 export function encryptToken(plaintext: string): string {
