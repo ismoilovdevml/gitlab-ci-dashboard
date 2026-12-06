@@ -4,7 +4,6 @@ import { useEffect, lazy, Suspense } from 'react';
 import Sidebar from '@/components/Sidebar';
 import Overview from '@/components/Overview';
 import NotificationToast from '@/components/NotificationToast';
-import ApiRateLimitIndicator from '@/components/ApiRateLimitIndicator';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { useConfigLoader } from '@/hooks/useConfigLoader';
 import { useUserPreferences } from '@/hooks/useUserPreferences';
@@ -122,7 +121,6 @@ export default function Home() {
         </div>
       </main>
       <NotificationToast />
-      <ApiRateLimitIndicator />
     </div>
   );
 }
