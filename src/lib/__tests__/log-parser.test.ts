@@ -6,6 +6,7 @@ import {
   lineMatches,
   parseJobLog,
   parseJobLogCached,
+  resetLogParserCache,
 } from '@/lib/log-parser';
 
 const E = '\x1b';
@@ -298,6 +299,17 @@ describe('parseJobLogCached', () => {
     const snapshot = JSON.parse(JSON.stringify(early));
     parseJobLogCached(`section_start:1:s\r${E}[0KS\nline\nmore\nsection_end:5:s\r${E}[0K\n`);
     expect(early).toEqual(snapshot);
+  });
+
+  it('forgets the remembered trace after resetLogParserCache()', () => {
+    const first = parseJobLogCached('secret line\n');
+    expect(parseJobLogCached('secret line\n')).toBe(first);
+
+    resetLogParserCache();
+
+    const again = parseJobLogCached('secret line\n');
+    expect(again).not.toBe(first);
+    expect(again).toEqual(first);
   });
 
   it('starts over when the trace is not a continuation (retried job)', () => {
