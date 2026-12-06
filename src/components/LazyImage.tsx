@@ -20,7 +20,8 @@ export default function LazyImage({
   src,
   alt,
   className = '',
-  placeholder = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200"%3E%3Crect fill="%23ddd" width="300" height="200"/%3E%3C/svg%3E',
+  // Transparent: the loading background comes from the theme tokens below.
+  placeholder = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200"/%3E',
   fallback,
   onLoad,
   onError
@@ -76,7 +77,7 @@ export default function LazyImage({
       ref={setImageRef}
       src={imageSrc}
       alt={alt}
-      className={`${className} ${isLoading ? 'animate-pulse' : ''}`}
+      className={`${className} ${isLoading ? 'animate-pulse bg-gl-neutral-bg' : ''}`}
       onLoad={handleLoad}
       onError={handleError}
       loading="lazy"
