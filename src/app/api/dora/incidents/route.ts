@@ -3,6 +3,7 @@ import { createIncident, resolveIncident } from '@/lib/dora-metrics';
 import { logger } from '@/lib/logger';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { requireCsrf } from '@/lib/csrf';
+import { forbidUnlessOrgAdmin } from '@/lib/org/require-admin';
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,6 +15,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'DORA incident create');
+    if (forbidden) return forbidden;
+
     const body = await request.json();
     const {
       projectId,
@@ -22,7 +26,6 @@ export async function POST(request: NextRequest) {
       severity,
       affectedEnv,
       detectedAt,
-      createdBy,
     } = body;
 
     if (!projectId || !projectName || !title || !severity) {
@@ -40,7 +43,8 @@ export async function POST(request: NextRequest) {
       severity,
       affectedEnv || 'production',
       detectedAt ? new Date(detectedAt) : new Date(),
-      createdBy
+      // The author is the signed-in user; a createdBy in the body is ignored.
+      auth.user.username
     );
 
     return NextResponse.json({
@@ -65,6 +69,9 @@ export async function PATCH(request: NextRequest) {
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'DORA incident resolve');
+    if (forbidden) return forbidden;
 
     const body = await request.json();
     const { incidentId, rootCause } = body;

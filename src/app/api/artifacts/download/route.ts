@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import axios from 'axios';
 import { getCurrentUser } from '@/lib/auth';
 import {
   GitLabCredentials,
@@ -9,11 +8,39 @@ import {
 } from '@/lib/gitlab/credentials';
 import { GitLabUrlError, isSameOrigin, resolveRedirectUrl } from '@/lib/gitlab/url';
 import { logger } from '@/lib/logger';
+import { allowPrivateArtifactRedirects, assertPublicUrl, UnsafeTargetError } from '@/lib/net/ssrf';
 
 const MAX_REDIRECTS = 3;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+/** Time allowed for GitLab (or object storage) to start answering. The body streams without a limit. */
+const RESPONSE_TIMEOUT_MS = 60_000;
 
-export async function GET(request: NextRequest) {
+/**
+ * GitLab answers the artifacts endpoint with a 302 to object storage when
+ * direct download is enabled. The configured GitLab origin is trusted even on
+ * a private network; any other redirect target must resolve to public
+ * addresses unless ALLOW_PRIVATE_ARTIFACT_REDIRECTS=true.
+ */
+async function assertRedirectAllowed(url: string, baseUrl: string): Promise<void> {
+  if (isSameOrigin(url, baseUrl) || allowPrivateArtifactRedirects()) return;
+  await assertPublicUrl(url);
+}
+
+/** Fetch one hop without following redirects; the timeout covers the response headers only. */
+async function fetchHop(url: string, headers: Record<string, string>, clientSignal: AbortSignal): Promise<Response> {
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new Error('GitLab did not respond in time')), RESPONSE_TIMEOUT_MS);
+  try {
+    return await fetch(url, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.any([timeout.signal, clientSignal]),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function GET(request: NextRequest): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const projectId = searchParams.get('projectId');
   const jobId = searchParams.get('jobId');
@@ -57,21 +84,21 @@ export async function GET(request: NextRequest) {
   let url = `${baseUrl}/api/v4/projects/${projectIdNum}/jobs/${jobIdNum}/artifacts`;
 
   try {
-    // Redirects are followed manually: GitLab answers this endpoint with a 302
-    // to object storage when direct download is enabled. The token is only
-    // attached while the request stays on the configured GitLab origin.
+    // Redirects are followed manually so each hop is checked, and the token is
+    // only attached while the request stays on the configured GitLab origin.
     for (let hop = 0; ; hop++) {
-      const response = await axios.get<ArrayBuffer>(url, {
-        headers: isSameOrigin(url, baseUrl) ? gitLabAuthHeaders(credentials) : {},
-        responseType: 'arraybuffer',
-        maxRedirects: 0,
-        timeout: DOWNLOAD_TIMEOUT_MS,
-        validateStatus: (status) => status >= 200 && status < 400,
-      });
+      if (hop > 0) await assertRedirectAllowed(url, baseUrl);
 
-      if (response.status >= 300) {
-        const location = response.headers?.location;
-        if (typeof location !== 'string' || !location) {
+      const upstream = await fetchHop(
+        url,
+        isSameOrigin(url, baseUrl) ? gitLabAuthHeaders(credentials) : {},
+        request.signal
+      );
+
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        const location = upstream.headers.get('location');
+        if (!location) {
           return NextResponse.json({ error: 'GitLab returned a redirect without a location' }, { status: 502 });
         }
         if (hop >= MAX_REDIRECTS) {
@@ -81,32 +108,40 @@ export async function GET(request: NextRequest) {
         continue;
       }
 
-      const data = response.data as ArrayBuffer | Buffer;
-      return new NextResponse(data as BodyInit, {
-        headers: {
-          'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${filename}"`,
-          'Content-Length': String(data.byteLength),
-        },
+      if (!upstream.ok || !upstream.body) {
+        await upstream.body?.cancel();
+        const status = upstream.status;
+        logger.error('Artifact download failed', { status });
+        if (status === 401 || status === 403 || status === 404) {
+          const message = status === 404 ? 'Artifact not found' : 'GitLab denied access to the artifact';
+          return NextResponse.json({ error: message }, { status });
+        }
+        return NextResponse.json({ error: 'Failed to download artifact' }, { status: 502 });
+      }
+
+      // Stream the archive through instead of buffering it in memory.
+      const headers = new Headers({
+        'Content-Type': upstream.headers.get('content-type') || 'application/zip',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       });
+      const length = upstream.headers.get('content-length');
+      if (length && /^\d+$/.test(length)) headers.set('Content-Length', length);
+
+      return new Response(upstream.body, { status: 200, headers });
     }
   } catch (error) {
-    if (error instanceof GitLabUrlError) {
+    if (error instanceof GitLabUrlError || error instanceof UnsafeTargetError) {
       logger.warn('Rejected unsafe artifact redirect', { reason: error.message });
       return NextResponse.json({ error: 'GitLab returned an unsafe redirect' }, { status: 502 });
     }
 
-    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    // Log only status/code: the axios error carries request headers, including the token.
+    // Log only the error name/code: never the request, which carries the token.
     logger.error('Artifact download failed', {
-      status,
-      code: axios.isAxiosError(error) ? error.code : undefined,
+      error: error instanceof Error ? error.name : 'unknown',
+      code: (error as { cause?: { code?: unknown } })?.cause?.code,
     });
-
-    if (status === 401 || status === 403 || status === 404) {
-      const message = status === 404 ? 'Artifact not found' : 'GitLab denied access to the artifact';
-      return NextResponse.json({ error: message }, { status });
-    }
     return NextResponse.json({ error: 'Failed to download artifact' }, { status: 502 });
   }
 }

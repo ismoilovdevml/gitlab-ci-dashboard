@@ -208,6 +208,20 @@ export const dateRangeSchema = z.object({
 });
 
 // ==========================================
+// User Preference Schemas
+// ==========================================
+
+/** PUT /api/user/preferences. Every field is optional; unknown fields are dropped. */
+export const userPreferencesUpdateSchema = z.object({
+  theme: z.enum(['dark', 'light']).optional(),
+  autoRefresh: z.boolean().optional(),
+  // Milliseconds: 5 seconds to 1 hour.
+  refreshInterval: z.number().int().min(5000).max(3_600_000).optional(),
+  notifyPipelineFailures: z.boolean().optional(),
+  notifyPipelineSuccess: z.boolean().optional(),
+});
+
+// ==========================================
 // Helper Functions
 // ==========================================
 
@@ -260,3 +274,4 @@ export type AlertChannelInput = z.infer<typeof alertChannelSchema>;
 export type AlertChannelType = z.infer<typeof alertChannelTypeSchema>;
 export type PipelineActionInput = z.infer<typeof pipelineActionSchema>;
 export type PaginationInput = z.infer<typeof paginationSchema>;
+export type UserPreferencesUpdateInput = z.infer<typeof userPreferencesUpdateSchema>;

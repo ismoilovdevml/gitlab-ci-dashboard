@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 import { logger, logError, logSecurityEvent } from './logger';
-import { rateLimit } from './rate-limit';
+import { getClientIp, rateLimit } from './rate-limit';
 import { requireCsrf } from './csrf';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -25,24 +25,6 @@ export interface HandlerOptions {
   requireAuth?: boolean;
   requireCSRF?: boolean;
   allowedMethods?: string[];
-}
-
-/**
- * Get client IP from request
- */
-function getClientIp(request: NextRequest): string {
-  const forwarded = request.headers.get('x-forwarded-for');
-  const realIp = request.headers.get('x-real-ip');
-
-  if (forwarded) {
-    return forwarded.split(',')[0].trim();
-  }
-
-  if (realIp) {
-    return realIp;
-  }
-
-  return 'unknown';
 }
 
 /**
@@ -93,7 +75,7 @@ async function handleRateLimit(
 ): Promise<NextResponse | null> {
   if (!options) return null;
 
-  const ip = getClientIp(request);
+  const ip = getClientIp(request.headers);
   const identifier = `${ip}:${request.nextUrl.pathname}`;
 
   const result = await rateLimit(identifier, {
@@ -173,7 +155,7 @@ export function withErrorHandler(
 ): ApiHandler {
   return async (request: NextRequest, context?: { params?: Record<string, string> }) => {
     const startTime = Date.now();
-    const ip = getClientIp(request);
+    const ip = getClientIp(request.headers);
 
     try {
       // Log incoming request

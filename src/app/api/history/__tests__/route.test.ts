@@ -17,6 +17,10 @@ jest.mock('@/lib/db/redis', () => ({
   cacheHelpers: { invalidate: jest.fn() },
 }));
 
+jest.mock('@/lib/org/scope', () => ({
+  checkOrgAccess: jest.fn().mockResolvedValue(true),
+}));
+
 const mockGetOrgPrisma = getOrgPrisma as jest.Mock;
 const mockRedisGet = redis.get as jest.Mock;
 const mockInvalidate = cacheHelpers.invalidate as jest.Mock;

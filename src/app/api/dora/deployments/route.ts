@@ -3,6 +3,7 @@ import { trackDeployment } from '@/lib/dora-metrics';
 import { logger } from '@/lib/logger';
 import { getOrgPrisma } from '@/lib/db/scoped-prisma';
 import { requireCsrf } from '@/lib/csrf';
+import { forbidUnlessOrgAdmin } from '@/lib/org/require-admin';
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,6 +14,9 @@ export async function POST(request: NextRequest) {
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+
+    const forbidden = await forbidUnlessOrgAdmin(auth, 'DORA deployment write');
+    if (forbidden) return forbidden;
 
     const body = await request.json();
     const {

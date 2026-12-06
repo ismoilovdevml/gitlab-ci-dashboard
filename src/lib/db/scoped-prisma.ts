@@ -32,15 +32,11 @@ function isScopedModel(model: string): model is ScopedModelName {
  *   const db = getScopedPrisma(auth.organizationId);
  *   const channels = await db.alertChannel.findMany(); // auto-filtered by orgId
  *
- * For self-hosted with no org, pass null to get unscoped access.
+ * `null` (a user without an organization) is a scope of its own: only rows
+ * with `organizationId: null` are visible and new rows get `null`. It never
+ * means unscoped access to every organization's data.
  */
 export function getScopedPrisma(organizationId: string | null) {
-  // If no org (self-hosted single-tenant), return regular prisma
-  if (!organizationId) {
-    return prisma;
-  }
-
-  // Return extended client with org-scoping middleware
   return prisma.$extends({
     query: {
       $allOperations({ model, operation, args, query }) {
@@ -75,23 +71,27 @@ type ScopedArgs = {
   update?: Record<string, unknown>;
 };
 
-function scopeWhere(organizationId: string, where: Record<string, unknown> | undefined) {
+/** An organization id, or null for rows that belong to no organization. */
+type OrgScopeId = string | null;
+
+function scopeWhere(organizationId: OrgScopeId, where: Record<string, unknown> | undefined) {
   assertWhereInScope(organizationId, where);
   // organizationId is set last and is ANDed with every other condition (including any
   // OR/NOT branches), so caller filters can only narrow the result set, never widen it.
   return { ...(where ?? {}), organizationId };
 }
 
-function scopeCreateData(organizationId: string, data: Record<string, unknown>) {
+function scopeCreateData(organizationId: OrgScopeId, data: Record<string, unknown>) {
   return { ...data, organizationId };
 }
 
 /**
- * Rewrite Prisma operation args so they can only read or write rows of `organizationId`.
+ * Rewrite Prisma operation args so they can only read or write rows of `organizationId`
+ * (`null`: rows without an organization).
  * Caller input naming another organization throws OrgScopeViolationError. Unknown
  * operations are rejected so a new Prisma operation cannot bypass scoping unnoticed.
  */
-export function applyOrgScope(organizationId: string, operation: string, rawArgs: unknown): ScopedArgs {
+export function applyOrgScope(organizationId: OrgScopeId, operation: string, rawArgs: unknown): ScopedArgs {
   const args = { ...((rawArgs ?? {}) as ScopedArgs) };
 
   if (WHERE_OPERATIONS.has(operation)) {

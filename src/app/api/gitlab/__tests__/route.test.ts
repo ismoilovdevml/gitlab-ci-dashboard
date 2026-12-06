@@ -15,6 +15,10 @@ jest.mock('@/lib/db/scoped-prisma', () => ({
   getOrgPrisma: jest.fn(),
 }));
 
+jest.mock('@/lib/org/scope', () => ({
+  checkOrgAccess: jest.fn().mockResolvedValue(true),
+}));
+
 jest.mock('@/lib/gitlab/token', () => {
   const actual = jest.requireActual('@/lib/gitlab/token');
   return {
@@ -44,7 +48,7 @@ describe('POST /api/gitlab', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    mockGetOrgPrisma.mockResolvedValue({ db: {}, auth: { organizationId: 'org-a' } });
+    mockGetOrgPrisma.mockResolvedValue({ db: {}, auth: { user: { id: 'u1', role: 'user' }, organizationId: 'org-a' } });
     mockTest.mockResolvedValue({ success: true, username: 'jane' });
     mockStore.mockImplementation(async (opts: { url: string }) => ({
       id: 'cfg-a',
