@@ -1,6 +1,6 @@
 {
   "name": "gitlab-ci-dashboard",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Modern, real-time dashboard for monitoring and managing GitLab CI/CD pipelines",
   "repository": {
     "type": "git",
