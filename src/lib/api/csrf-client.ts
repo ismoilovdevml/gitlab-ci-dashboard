@@ -11,8 +11,11 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 let cached: { token: string; expiresAt: number } | null = null;
 let inflight: Promise<string> | null = null;
+// Bumped by clearCsrfToken(); a fetch started under an older generation (e.g.
+// before logout) must not cache its token for the next session.
+let generation = 0;
 
-async function fetchToken(): Promise<string> {
+async function fetchToken(startedIn: number): Promise<string> {
   const res = await fetch('/api/csrf', { credentials: 'same-origin', cache: 'no-store' });
   if (!res.ok) {
     throw new Error(`Failed to obtain CSRF token (${res.status})`);
@@ -22,6 +25,9 @@ async function fetchToken(): Promise<string> {
     throw new Error('Failed to obtain CSRF token');
   }
   const lifetime = typeof data.expiresIn === 'number' ? data.expiresIn : 60 * 60 * 1000;
+  if (startedIn !== generation) {
+    return data.csrfToken;
+  }
   cached = {
     token: data.csrfToken,
     expiresAt: Date.now() + Math.max(lifetime - REFRESH_MARGIN_MS, 0),
@@ -35,16 +41,22 @@ export async function getCsrfToken(forceRefresh = false): Promise<string> {
     return cached.token;
   }
   if (!inflight) {
-    inflight = fetchToken().finally(() => {
-      inflight = null;
+    const request = fetchToken(generation).finally(() => {
+      if (inflight === request) inflight = null;
     });
+    inflight = request;
   }
   return inflight;
 }
 
-/** Drops the cached token; call when the session changes (logout). */
+/**
+ * Drops the cached token and detaches any in-flight fetch; call when the
+ * session changes (logout, new login).
+ */
 export function clearCsrfToken(): void {
+  generation += 1;
   cached = null;
+  inflight = null;
 }
 
 /** Headers object for axios-style callers. */

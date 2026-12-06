@@ -2,19 +2,28 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { LogIn, Eye, EyeOff, AlertCircle, GitBranch, Activity, Zap } from 'lucide-react';
+import { Eye, EyeOff, XCircle } from 'lucide-react';
 import axios from 'axios';
+import { TanukiLogo } from '@/components/ui/TanukiLogo';
+import { useThemeClass } from '@/hooks/useThemeClass';
+import { clearCsrfToken } from '@/lib/api/csrf-client';
+import { clearClientSessionState } from '@/lib/session-reset';
+
+const inputClass =
+  'w-full h-8 px-3 rounded-md border border-gl-border-strong bg-gl-raised text-sm text-gl-text placeholder-gl-text-muted ' +
+  'focus:outline-none focus:border-gl-focus focus:ring-2 focus:ring-gl-focus/30';
 
 export default function LoginPage() {
   const router = useRouter();
+  useThemeClass();
 
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [username, setUsername] = useState('');
 
-  // Check if already logged in
+  // Already signed in: go straight to the dashboard.
   useEffect(() => {
     const checkSession = async () => {
       try {
@@ -23,7 +32,7 @@ export default function LoginPage() {
           router.push('/');
         }
       } catch {
-        // Not authenticated, stay on login page
+        // Not authenticated, stay on the login page
       }
     };
     checkSession();
@@ -34,12 +43,12 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
 
-    try {
-      const response = await axios.post('/api/auth/login', {
-        username,
-        password,
-      });
+    // Nothing from a previous user in this tab may leak into the new session.
+    clearCsrfToken();
+    clearClientSessionState();
 
+    try {
+      const response = await axios.post('/api/auth/login', { username, password });
       if (response.data.success) {
         router.push('/');
       }
@@ -57,49 +66,27 @@ export default function LoginPage() {
   const isFormValid = username.length > 0 && password.length > 0;
 
   return (
-    <div className="min-h-screen bg-linear-to-br from-zinc-950 via-zinc-900 to-orange-950 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Animated Background Elements */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-1/4 -left-20 w-72 h-72 bg-orange-500/10 rounded-full blur-3xl animate-pulse" style={{ animationDuration: '4s' }} />
-        <div className="absolute bottom-1/4 -right-20 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl animate-pulse" style={{ animationDuration: '6s', animationDelay: '1s' }} />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-purple-500/5 rounded-full blur-3xl animate-pulse" style={{ animationDuration: '8s', animationDelay: '2s' }} />
-      </div>
-
-      {/* Floating Icons */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-20">
-        <GitBranch className="absolute top-20 left-20 w-8 h-8 text-orange-400 motion-safe:animate-float" style={{ animationDelay: '0s', animationDuration: '6s' }} />
-        <Activity className="absolute top-40 right-32 w-10 h-10 text-blue-400 motion-safe:animate-float" style={{ animationDelay: '1s', animationDuration: '7s' }} />
-        <Zap className="absolute bottom-32 left-32 w-6 h-6 text-purple-400 motion-safe:animate-float" style={{ animationDelay: '2s', animationDuration: '5s' }} />
-        <GitBranch className="absolute bottom-20 right-20 w-7 h-7 text-orange-400 motion-safe:animate-float" style={{ animationDelay: '3s', animationDuration: '8s' }} />
-      </div>
-
-      <div className={`w-full max-w-md relative z-10 transition-all duration-1000 opacity-100 translate-y-0 starting:opacity-0 starting:translate-y-8`}>
-        {/* Logo & Title */}
-        <div className={`text-center mb-8 transition-all duration-700 delay-100 opacity-100 translate-y-0 starting:opacity-0 starting:-translate-y-4`}>
-          <div className="inline-flex items-center justify-center w-20 h-20 bg-linear-to-br from-orange-500 to-orange-600 rounded-3xl mb-6 shadow-2xl shadow-orange-500/30 relative group hover:scale-110 transition-transform duration-300">
-            <div className="absolute inset-0 bg-linear-to-br from-orange-400 to-orange-600 rounded-3xl blur-xl opacity-50 group-hover:opacity-75 transition-opacity" />
-            <LogIn className="w-10 h-10 text-white relative z-10 group-hover:rotate-12 transition-transform duration-300" />
-          </div>
-          <h1 className="text-4xl font-bold text-white mb-3 bg-linear-to-r from-white to-zinc-300 bg-clip-text text-transparent">
-            GitLab CI/CD Dashboard
-          </h1>
-          <p className="text-zinc-400 text-lg">Sign in to your account</p>
+    <div className="min-h-screen max-lg:min-h-dvh flex flex-col items-center justify-center px-4 py-10 bg-gl-canvas">
+      <div className="w-full max-w-sm">
+        <div className="flex flex-col items-center mb-6">
+          <TanukiLogo size={48} />
+          <h1 className="mt-4 text-xl font-semibold text-gl-text">GitLab CI/CD Dashboard</h1>
         </div>
 
-        {/* Login Form */}
-        <div className={`bg-zinc-900/80 backdrop-blur-xl rounded-3xl shadow-2xl border border-zinc-800/50 p-8 transition-all duration-700 delay-200 hover:border-zinc-700/50 opacity-100 translate-y-0 starting:opacity-0 starting:translate-y-4`}>
-          <form onSubmit={handleLogin} className="space-y-6">
-            {/* Error Message */}
+        <div className="bg-gl-card border border-gl-border rounded-lg p-6">
+          <form onSubmit={handleLogin} className="space-y-4" noValidate>
             {error && (
-              <div className="bg-red-950/50 backdrop-blur-xs border border-red-900/50 rounded-xl p-4 flex items-center gap-3 animate-shake">
-                <AlertCircle className="w-5 h-5 text-red-400 shrink-0 animate-pulse" />
-                <p className="text-sm text-red-400">{error}</p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-gl-danger/30 bg-gl-danger-bg px-3 py-2 text-sm text-gl-text"
+              >
+                <XCircle className="w-4 h-4 mt-0.5 shrink-0 text-gl-danger" aria-hidden="true" />
+                <p>{error}</p>
               </div>
             )}
 
-            {/* Username */}
-            <div className="group">
-              <label htmlFor="username" className="block text-sm font-medium text-zinc-300 mb-2 group-focus-within:text-orange-400 transition-colors">
+            <div>
+              <label htmlFor="username" className="block mb-1 text-sm font-semibold text-gl-text">
                 Username
               </label>
               <input
@@ -107,16 +94,15 @@ export default function LoginPage() {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter your username"
                 required
                 autoComplete="username"
-                className="w-full px-4 py-3.5 bg-zinc-800/50 backdrop-blur-xs border border-zinc-700/50 rounded-xl text-white placeholder-zinc-500 focus:outline-hidden focus:ring-2 focus:ring-orange-500 focus:border-transparent focus:bg-zinc-800 transition-all duration-300 hover:border-zinc-600"
+                autoFocus
+                className={inputClass}
               />
             </div>
 
-            {/* Password */}
-            <div className="group">
-              <label htmlFor="password" className="block text-sm font-medium text-zinc-300 mb-2 group-focus-within:text-orange-400 transition-colors">
+            <div>
+              <label htmlFor="password" className="block mb-1 text-sm font-semibold text-gl-text">
                 Password
               </label>
               <div className="relative">
@@ -125,51 +111,38 @@ export default function LoginPage() {
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
                   required
                   autoComplete="current-password"
-                  className="w-full px-4 py-3.5 pr-12 bg-zinc-800/50 backdrop-blur-xs border border-zinc-700/50 rounded-xl text-white placeholder-zinc-500 focus:outline-hidden focus:ring-2 focus:ring-orange-500 focus:border-transparent focus:bg-zinc-800 transition-all duration-300 hover:border-zinc-600"
+                  className={`${inputClass} pr-9`}
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-orange-400 transition-all duration-200 hover:scale-110"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-md text-gl-text-muted hover:text-gl-text hover:bg-gl-hover"
                 >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            {/* Login Button */}
             <button
               type="submit"
               disabled={loading || !isFormValid}
-              className="group relative w-full bg-linear-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-semibold py-3.5 rounded-xl transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-orange-500/30 hover:shadow-orange-500/50 hover:scale-[1.02] active:scale-[0.98] overflow-hidden"
+              className="w-full h-8 inline-flex items-center justify-center gap-2 rounded-md border border-gl-blue bg-gl-blue text-sm font-semibold text-white hover:bg-gl-blue-hover hover:border-gl-blue-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
-              <div className="absolute inset-0 bg-linear-to-r from-orange-400 to-orange-500 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-              <div className="relative flex items-center justify-center gap-2">
-                {loading ? (
-                  <>
-                    <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>Signing in...</span>
-                  </>
-                ) : (
-                  <>
-                    <LogIn className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-                    <span>Sign In</span>
-                  </>
-                )}
-              </div>
+              {loading && (
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" aria-hidden="true" />
+              )}
+              {loading ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
-
-          {/* Info / Links */}
-          <div className="mt-6 pt-6 border-t border-zinc-800/50">
-            <p className="text-sm text-zinc-500 text-center">
-              Default credentials are set in your environment variables
-            </p>
-          </div>
         </div>
+
+        <p className="mt-4 text-center text-xs text-gl-text-muted">
+          Default credentials are set in your environment variables
+        </p>
       </div>
     </div>
   );
