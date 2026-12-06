@@ -9,6 +9,11 @@ jest.mock('@/lib/db/scoped-prisma', () => ({
   getOrgPrisma: jest.fn(),
 }));
 
+// Writes need the organization admin role (see src/app/api/__tests__/rbac.test.ts).
+jest.mock('@/lib/org/scope', () => ({
+  checkOrgAccess: jest.fn().mockResolvedValue(true),
+}));
+
 const mockGetOrgPrisma = getOrgPrisma as jest.Mock;
 
 const body = {
