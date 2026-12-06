@@ -1,14 +1,19 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
-import { ExternalLink, Star, GitFork, Lock, Globe, Eye, Search, Filter, FolderGit2, GitBranch, Tag, GitCommit } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExternalLink, Star, GitFork, Lock, Globe, Eye, Search, FolderGit2, GitBranch, Tag, GitCommit } from 'lucide-react';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { getGitLabAPIAsync } from '@/lib/gitlab-api';
 import type { Project, ProjectRefCounts } from '@/lib/gitlab-api';
+import { createTaskQueue, getStarredProjectIds, isNotModifiedError } from '@/lib/gitlab-extra';
 import { useTheme } from '@/hooks/useTheme';
+import { cn } from '@/lib/utils';
 import ProjectDetailsModal from './ProjectDetailsModal';
 
-const REF_COUNT_CONCURRENCY = 5;
+/** Branch/tag counts cost two requests per project, so only visible rows load them, a few at a time. */
+const REF_COUNT_CONCURRENCY = 6;
+
+type VisibilityFilter = 'all' | Project['visibility'];
 
 /** `undefined` while loading, `null` when GitLab did not report the count. */
 function formatCount(value: number | null | undefined): string {
@@ -17,362 +22,376 @@ function formatCount(value: number | null | undefined): string {
   return value.toLocaleString();
 }
 
+const VISIBILITY: Record<Project['visibility'], { icon: typeof Lock; label: string }> = {
+  private: { icon: Lock, label: 'Private' },
+  internal: { icon: Eye, label: 'Internal' },
+  public: { icon: Globe, label: 'Public' },
+};
+
+/** Calls `onVisible` once, the first time the element scrolls near the viewport. */
+function useOnFirstVisible(onVisible: () => void) {
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      onVisible();
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          onVisible();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onVisible]);
+  return ref;
+}
+
+interface ProjectRowProps {
+  project: Project;
+  starred: boolean;
+  starring: boolean;
+  refCounts: ProjectRefCounts | undefined;
+  onOpen: (project: Project) => void;
+  onToggleStar: (project: Project) => void;
+  onVisible: (projectId: number) => void;
+}
+
+function ProjectRow({ project, starred, starring, refCounts, onOpen, onToggleStar, onVisible }: ProjectRowProps) {
+  const handleVisible = useCallback(() => onVisible(project.id), [onVisible, project.id]);
+  const ref = useOnFirstVisible(handleVisible);
+  const visibility = VISIBILITY[project.visibility];
+  const VisibilityIcon = visibility?.icon;
+
+  return (
+    <li
+      ref={ref}
+      data-testid={`project-row-${project.id}`}
+      className="flex flex-col gap-3 px-4 py-3 hover:bg-gl-hover cursor-pointer md:flex-row md:items-center"
+      onClick={() => onOpen(project)}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <ProjectAvatar project={project} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="truncate font-semibold text-gl-text">{project.name}</h3>
+            {VisibilityIcon && (
+              <span title={visibility.label} aria-label={visibility.label} className="shrink-0 text-gl-text-subtle">
+                <VisibilityIcon className="h-3.5 w-3.5" aria-hidden />
+              </span>
+            )}
+          </div>
+          <p className="truncate text-sm text-gl-text-subtle">
+            {project.namespace.name}
+            <span className="mx-1.5 text-gl-text-muted">/</span>
+            <span className="font-mono text-xs">{project.path_with_namespace}</span>
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gl-text-subtle md:justify-end">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleStar(project);
+          }}
+          disabled={starring}
+          aria-pressed={starred}
+          aria-label={starred ? `Unstar ${project.name}` : `Star ${project.name}`}
+          title={starred ? 'Unstar' : 'Star'}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-gl-border-strong bg-gl-raised px-2 hover:bg-gl-hover disabled:opacity-50"
+        >
+          <Star className={cn('h-3.5 w-3.5', starred ? 'fill-gl-warning text-gl-warning' : 'text-gl-text-subtle')} aria-hidden />
+          <span className="tabular font-semibold text-gl-text">{project.star_count.toLocaleString()}</span>
+        </button>
+
+        <span className="inline-flex items-center gap-1.5" title="Forks">
+          <GitFork className="h-3.5 w-3.5" aria-hidden />
+          <span className="tabular text-gl-text">{project.forks_count.toLocaleString()}</span>
+        </span>
+
+        <span className="inline-flex items-center gap-1.5" data-testid="count-commits">
+          <GitCommit className="h-3.5 w-3.5" aria-hidden />
+          <span className="text-xs">Commits</span>
+          <span className="tabular font-semibold text-gl-text">
+            {formatCount(project.statistics ? project.statistics.commit_count : null)}
+          </span>
+        </span>
+
+        <span className="inline-flex items-center gap-1.5" data-testid="count-branches">
+          <GitBranch className="h-3.5 w-3.5" aria-hidden />
+          <span className="text-xs">Branches</span>
+          <span className="tabular font-semibold text-gl-text">{formatCount(refCounts?.branches)}</span>
+        </span>
+
+        <span className="inline-flex items-center gap-1.5" data-testid="count-tags">
+          <Tag className="h-3.5 w-3.5" aria-hidden />
+          <span className="text-xs">Tags</span>
+          <span className="tabular font-semibold text-gl-text">{formatCount(refCounts?.tags)}</span>
+        </span>
+
+        <a
+          href={project.web_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Open ${project.name} in GitLab`}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-gl-text-subtle hover:bg-gl-hover hover:text-gl-text"
+        >
+          <ExternalLink className="h-4 w-4" aria-hidden />
+        </a>
+      </div>
+    </li>
+  );
+}
+
+function ProjectAvatar({ project }: { project: Project }) {
+  const [failed, setFailed] = useState(false);
+  if (project.avatar_url && !failed) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={project.avatar_url}
+        alt=""
+        className="h-8 w-8 shrink-0 rounded-md border border-gl-border object-cover"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <div
+      aria-hidden
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gl-border bg-gl-subtle text-sm font-semibold text-gl-text-subtle"
+    >
+      {project.name.charAt(0).toUpperCase()}
+    </div>
+  );
+}
+
 export default function ProjectsTab() {
-  const { projects, setProjects } = useDashboardStore();
-  const { theme, textPrimary, textSecondary, card, input, inputFocus } = useTheme();
+  const projects = useDashboardStore((s) => s.projects);
+  const setProjects = useDashboardStore((s) => s.setProjects);
+  const { input, inputFocus } = useTheme();
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [starringProjects, setStarringProjects] = useState<Set<number>>(new Set());
+  // Projects the current user starred; `null` until known (or when it cannot be known).
+  const [starredIds, setStarredIds] = useState<Set<number> | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [visibilityFilter, setVisibilityFilter] = useState<string>('all');
+  const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>('all');
   const [refCounts, setRefCounts] = useState<Record<number, ProjectRefCounts>>({});
-  const projectIds = useMemo(() => projects.map((p) => p.id).join(','), [projects]);
-
-  const loadProjects = async () => {
-    try {
-      const api = await getGitLabAPIAsync();
-      const projectsList = await api.getProjects(1, 50);
-      setProjects(projectsList);
-    } catch (error) {
-      console.error('Failed to load projects:', error);
-    }
-  };
+  const requestedRefCounts = useRef(new Set<number>());
+  const [refCountQueue] = useState(() => createTaskQueue(REF_COUNT_CONCURRENCY));
 
   useEffect(() => {
-    loadProjects();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!projectIds) return;
     let ignore = false;
-    const ids = projectIds.split(',').map(Number);
-
-    const loadRefCounts = async () => {
-      const api = await getGitLabAPIAsync();
-      for (let i = 0; i < ids.length && !ignore; i += REF_COUNT_CONCURRENCY) {
-        const batch = ids.slice(i, i + REF_COUNT_CONCURRENCY);
-        const results = await Promise.all(
-          batch.map(async (id) => [id, await api.getProjectRefCounts(id)] as const)
-        );
-        if (ignore) return;
-        setRefCounts((prev) => ({ ...prev, ...Object.fromEntries(results) }));
+    (async () => {
+      try {
+        const api = await getGitLabAPIAsync();
+        const projectsList = await api.getProjects(1, 50);
+        if (!ignore) setProjects(projectsList);
+      } catch (error) {
+        console.error('Failed to load projects:', error);
       }
-    };
-
-    loadRefCounts().catch((error) => console.error('Failed to load branch and tag counts:', error));
+    })();
+    getStarredProjectIds()
+      .then((ids) => {
+        if (!ignore) setStarredIds(ids);
+      })
+      .catch((error) => console.error('Failed to load starred projects:', error));
     return () => {
       ignore = true;
     };
-  }, [projectIds]);
+  }, [setProjects]);
 
-  const handleToggleStar = async (e: React.MouseEvent, project: Project) => {
-    e.stopPropagation();
+  // Drop queued ref-count requests when the tab unmounts.
+  useEffect(() => () => refCountQueue.clear(), [refCountQueue]);
 
-    if (starringProjects.has(project.id)) return;
-
-    setStarringProjects(prev => new Set(prev).add(project.id));
-
-    try {
-      const api = await getGitLabAPIAsync();
-      const updatedProject = project.star_count > 0 && project.star_count
-        ? await api.unstarProject(project.id)
-        : await api.starProject(project.id);
-
-      setProjects(projects.map(p => p.id === project.id ? updatedProject : p));
-    } catch (error) {
-      console.error('Failed to toggle star:', error);
-    } finally {
-      setStarringProjects(prev => {
-        const next = new Set(prev);
-        next.delete(project.id);
-        return next;
+  const loadRefCounts = useCallback(
+    (projectId: number) => {
+      if (requestedRefCounts.current.has(projectId)) return;
+      requestedRefCounts.current.add(projectId);
+      refCountQueue.push(async () => {
+        try {
+          const api = await getGitLabAPIAsync();
+          const counts = await api.getProjectRefCounts(projectId);
+          setRefCounts((prev) => ({ ...prev, [projectId]: counts }));
+        } catch (error) {
+          // Allow a retry the next time the row becomes visible.
+          requestedRefCounts.current.delete(projectId);
+          console.error('Failed to load branch and tag counts:', error);
+        }
       });
-    }
-  };
+    },
+    [refCountQueue]
+  );
 
-  const getVisibilityIcon = (visibility: string) => {
-    switch (visibility) {
-      case 'private':
-        return (
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/10 border border-red-500/20">
-            <Lock className="w-3 h-3 text-red-500" />
-          </div>
-        );
-      case 'internal':
-        return (
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-yellow-500/10 border border-yellow-500/20">
-            <Eye className="w-3 h-3 text-yellow-500" />
-          </div>
-        );
-      case 'public':
-        return (
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-green-500/10 border border-green-500/20">
-            <Globe className="w-3 h-3 text-green-500" />
-          </div>
-        );
-      default:
-        return null;
-    }
-  };
+  const handleToggleStar = useCallback(
+    async (project: Project) => {
+      if (starringProjects.has(project.id)) return;
+      const wasStarred = starredIds?.has(project.id) ?? false;
 
-  // Filter projects
+      const setStarred = (starred: boolean) =>
+        setStarredIds((prev) => {
+          const next = new Set(prev ?? []);
+          if (starred) next.add(project.id);
+          else next.delete(project.id);
+          return next;
+        });
+      const patchProject = (patch: Partial<Project>) =>
+        setProjects(
+          useDashboardStore.getState().projects.map((p) => (p.id === project.id ? { ...p, ...patch } : p))
+        );
+
+      setStarringProjects((prev) => new Set(prev).add(project.id));
+      // Optimistic: flip the star and the count straight away.
+      setStarred(!wasStarred);
+      patchProject({ star_count: Math.max(0, project.star_count + (wasStarred ? -1 : 1)) });
+
+      try {
+        const api = await getGitLabAPIAsync();
+        const updated = wasStarred ? await api.unstarProject(project.id) : await api.starProject(project.id);
+        // The star endpoints return the project without statistics; keep ours.
+        patchProject({ star_count: updated.star_count });
+      } catch (error) {
+        if (isNotModifiedError(error)) {
+          // GitLab already had the state we asked for: our view was stale.
+          setStarred(!wasStarred);
+          patchProject({ star_count: project.star_count });
+        } else {
+          console.error('Failed to toggle star:', error);
+          setStarred(wasStarred);
+          patchProject({ star_count: project.star_count });
+        }
+      } finally {
+        setStarringProjects((prev) => {
+          const next = new Set(prev);
+          next.delete(project.id);
+          return next;
+        });
+      }
+    },
+    [setProjects, starredIds, starringProjects]
+  );
+
   const filteredProjects = useMemo(() => {
-    return projects.filter(project => {
+    const term = searchTerm.toLowerCase();
+    return projects.filter((project) => {
       const matchesSearch =
-        project.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        project.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        project.namespace.name.toLowerCase().includes(searchTerm.toLowerCase());
-
+        project.name.toLowerCase().includes(term) ||
+        project.description?.toLowerCase().includes(term) ||
+        project.namespace.name.toLowerCase().includes(term);
       const matchesVisibility = visibilityFilter === 'all' || project.visibility === visibilityFilter;
-
       return matchesSearch && matchesVisibility;
     });
   }, [projects, searchTerm, visibilityFilter]);
 
-  // Calculate statistics
-  const stats = useMemo(() => {
-    const privateProjects = projects.filter(p => p.visibility === 'private').length;
-    const publicProjects = projects.filter(p => p.visibility === 'public').length;
-
-    return {
+  const stats = useMemo(
+    () => ({
       total: projects.length,
-      private: privateProjects,
-      public: publicProjects,
-    };
-  }, [projects]);
+      private: projects.filter((p) => p.visibility === 'private').length,
+      public: projects.filter((p) => p.visibility === 'public').length,
+    }),
+    [projects]
+  );
+
+  const statCards: Array<{ key: VisibilityFilter; label: string; value: number; icon: typeof Lock }> = [
+    { key: 'all', label: 'Total', value: stats.total, icon: FolderGit2 },
+    { key: 'public', label: 'Public', value: stats.public, icon: Globe },
+    { key: 'private', label: 'Private', value: stats.private, icon: Lock },
+  ];
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className={`text-3xl font-bold mb-2 ${textPrimary}`}>Projects</h1>
-        <p className={textSecondary}>All your GitLab projects</p>
+        <h1 className="text-2xl font-semibold text-gl-text">Projects</h1>
+        <p className="mt-1 text-gl-text-subtle">All your GitLab projects</p>
       </div>
 
-      {/* Statistics Cards - Only Essential */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button
-          onClick={() => {
-            setVisibilityFilter('all');
-            setSearchTerm('');
-          }}
-          className={`rounded-xl p-4 text-left border transition-all ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-blue-50 to-blue-100 border-blue-200 hover:from-blue-100 hover:to-blue-200 shadow-xs hover:shadow-md'
-              : 'bg-linear-to-br from-blue-500/10 to-blue-600/20 border-blue-500/30 hover:from-blue-500/20 hover:to-blue-600/30'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-blue-500/20' : 'bg-blue-500/10'
-            }`}>
-              <FolderGit2 className="w-5 h-5 text-blue-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-blue-700' : 'text-blue-400'}`}>Total</p>
-              <p className={`text-2xl font-bold ${textPrimary}`}>{stats.total}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => setVisibilityFilter('public')}
-          className={`rounded-xl p-4 text-left border transition-all ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-green-50 to-green-100 border-green-200 hover:from-green-100 hover:to-green-200 shadow-xs hover:shadow-md'
-              : 'bg-linear-to-br from-green-500/10 to-green-600/20 border-green-500/30 hover:from-green-500/20 hover:to-green-600/30'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-green-500/20' : 'bg-green-500/10'
-            }`}>
-              <Globe className="w-5 h-5 text-green-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-green-700' : 'text-green-400'}`}>Public</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-green-600' : textPrimary}`}>{stats.public}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => setVisibilityFilter('private')}
-          className={`rounded-xl p-4 text-left border transition-all ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-red-50 to-red-100 border-red-200 hover:from-red-100 hover:to-red-200 shadow-xs hover:shadow-md'
-              : 'bg-linear-to-br from-red-500/10 to-red-600/20 border-red-500/30 hover:from-red-500/20 hover:to-red-600/30'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-red-500/20' : 'bg-red-500/10'
-            }`}>
-              <Lock className="w-5 h-5 text-red-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-red-700' : 'text-red-400'}`}>Private</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-red-600' : textPrimary}`}>{stats.private}</p>
-            </div>
-          </div>
-        </button>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-4">
-        <div className="flex-1 min-w-[200px] relative">
-          <Search className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
-          <input
-            type="text"
-            placeholder="Search projects..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className={`w-full pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
-          />
-        </div>
-
-        <div className="relative">
-          <Filter className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
-          <select
-            value={visibilityFilter}
-            onChange={(e) => setVisibilityFilter(e.target.value)}
-            className={`pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {statCards.map(({ key, label, value, icon: Icon }) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={visibilityFilter === key}
+            onClick={() => {
+              setVisibilityFilter(key);
+              if (key === 'all') setSearchTerm('');
+            }}
+            className={cn(
+              'flex items-center gap-3 rounded-lg border bg-gl-card p-4 text-left hover:border-gl-border-strong',
+              visibilityFilter === key ? 'border-gl-focus' : 'border-gl-border'
+            )}
           >
-            <option value="all">All Visibility</option>
-            <option value="public">Public</option>
-            <option value="private">Private</option>
-            <option value="internal">Internal</option>
-          </select>
-        </div>
-
-        <div className={`px-3 py-2 rounded-lg ${card} border ${theme === 'light' ? 'border-[#d2d2d7]' : 'border-zinc-800'}`}>
-          <span className={`text-sm ${textSecondary}`}>
-            Showing <span className={`font-semibold ${textPrimary}`}>{filteredProjects.length}</span> of <span className={`font-semibold ${textPrimary}`}>{projects.length}</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filteredProjects.map((project) => (
-          <div
-            key={project.id}
-            onClick={() => setSelectedProject(project)}
-            className={`rounded-2xl p-4 transition-all group cursor-pointer border-2 ${
-              theme === 'light'
-                ? 'bg-white border-gray-200 hover:border-orange-400 shadow-xs hover:shadow-lg'
-                : 'bg-zinc-900/50 border-zinc-800 hover:border-orange-500/50 backdrop-blur-xs'
-            }`}
-          >
-            {/* Header with Avatar and Name */}
-            <div className="flex items-start gap-3 mb-3">
-              {project.avatar_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={project.avatar_url}
-                  alt={project.name}
-                  className="w-12 h-12 rounded-xl object-cover border-2 border-orange-500/30 shadow-lg shadow-orange-500/20 group-hover:shadow-orange-500/40 transition-shadow"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                    if (e.currentTarget.nextElementSibling) {
-                      (e.currentTarget.nextElementSibling as HTMLElement).style.display = 'flex';
-                    }
-                  }}
-                />
-              ) : null}
-              <div
-                className="w-12 h-12 rounded-xl bg-linear-to-br from-orange-500 to-red-600 flex items-center justify-center shadow-lg shadow-orange-500/30 group-hover:shadow-orange-500/50 transition-shadow"
-                style={{ display: project.avatar_url ? 'none' : 'flex' }}
-              >
-                <span className="text-white font-bold text-lg">
-                  {project.name.charAt(0).toUpperCase()}
-                </span>
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
-                  <h3 className={`font-bold text-lg group-hover:text-orange-500 transition-colors truncate ${textPrimary}`}>
-                    {project.name}
-                  </h3>
-                  <div className="shrink-0">
-                    {getVisibilityIcon(project.visibility)}
-                  </div>
-                </div>
-                <p className={`text-sm truncate ${textSecondary}`}>{project.namespace.name}</p>
-              </div>
-              <a
-                href={project.web_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className={`p-2 rounded-lg transition-all hover:bg-orange-500/10 hover:scale-110 ${
-                  theme === 'light' ? 'text-gray-600 hover:text-orange-600' : 'text-zinc-500 hover:text-orange-400'
-                }`}
-              >
-                <ExternalLink className="w-4 h-4" />
-              </a>
+            <Icon className="h-5 w-5 text-gl-text-subtle" aria-hidden />
+            <div>
+              <p className="text-sm text-gl-text-subtle">{label}</p>
+              <p className="tabular text-2xl font-semibold text-gl-text">{value}</p>
             </div>
-
-            {/* Statistics Row */}
-            <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2.5 mb-2.5 rounded-xl border ${
-              theme === 'light'
-                ? 'bg-linear-to-r from-gray-50 to-gray-100/50 border-gray-200'
-                : 'bg-linear-to-r from-zinc-800/40 to-zinc-800/20 border-zinc-700/50'
-            }`}>
-              {/* Stars */}
-              <button
-                onClick={(e) => handleToggleStar(e, project)}
-                disabled={starringProjects.has(project.id)}
-                className="flex items-center gap-1.5 hover:scale-110 transition-all disabled:opacity-50"
-              >
-                <Star
-                  className="w-4 h-4 fill-yellow-500 text-yellow-500"
-                />
-                <span className={`text-sm font-semibold ${textPrimary}`}>{project.star_count}</span>
-              </button>
-
-              {/* Forks */}
-              <div className="flex items-center gap-1.5 hover:scale-105 transition-transform">
-                <GitFork className="w-4 h-4 text-blue-400" />
-                <span className={`text-sm font-semibold ${textPrimary}`}>{project.forks_count}</span>
-              </div>
-
-              {/* Commits */}
-              <div className="flex items-center gap-1.5 hover:scale-105 transition-transform">
-                <GitCommit className="w-4 h-4 text-blue-500" />
-                <span className={`text-xs ${textSecondary}`}>Commits</span>
-                <span className="text-sm font-bold text-blue-500">
-                  {formatCount(project.statistics ? project.statistics.commit_count : null)}
-                </span>
-              </div>
-
-              {/* Branches */}
-              <div className="flex items-center gap-1.5 hover:scale-105 transition-transform">
-                <GitBranch className="w-4 h-4 text-green-500" />
-                <span className={`text-xs ${textSecondary}`}>Branches</span>
-                <span className="text-sm font-bold text-green-500">{formatCount(refCounts[project.id]?.branches)}</span>
-              </div>
-
-              {/* Tags */}
-              <div className="flex items-center gap-1.5 hover:scale-105 transition-transform">
-                <Tag className="w-4 h-4 text-purple-500" />
-                <span className={`text-xs ${textSecondary}`}>Tags</span>
-                <span className="text-sm font-bold text-purple-500">{formatCount(refCounts[project.id]?.tags)}</span>
-              </div>
-            </div>
-
-            {/* Project Path */}
-            <div className={`pt-2 border-t ${theme === 'light' ? 'border-gray-200' : 'border-zinc-800'}`}>
-              <span className={`text-xs font-mono ${textSecondary}`}>
-                {project.path_with_namespace}
-              </span>
-            </div>
-          </div>
+          </button>
         ))}
       </div>
 
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" aria-hidden />
+          <input
+            type="text"
+            placeholder="Search projects..."
+            aria-label="Search projects"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className={`h-8 w-full rounded-md border pl-8 pr-3 text-sm ${input} ${inputFocus}`}
+          />
+        </div>
+
+        <select
+          value={visibilityFilter}
+          aria-label="Visibility"
+          onChange={(e) => setVisibilityFilter(e.target.value as VisibilityFilter)}
+          className={`h-8 rounded-md border px-2 text-sm ${input} ${inputFocus}`}
+        >
+          <option value="all">All visibility</option>
+          <option value="public">Public</option>
+          <option value="private">Private</option>
+          <option value="internal">Internal</option>
+        </select>
+
+        <span className="text-sm text-gl-text-subtle">
+          Showing <span className="tabular font-semibold text-gl-text">{filteredProjects.length}</span> of{' '}
+          <span className="tabular font-semibold text-gl-text">{projects.length}</span>
+        </span>
+      </div>
+
+      {filteredProjects.length === 0 ? (
+        <div className="rounded-lg border border-gl-border bg-gl-card px-4 py-12 text-center text-gl-text-subtle">
+          {projects.length === 0 ? 'No projects found' : 'No projects match the current filters'}
+        </div>
+      ) : (
+        <ul className="divide-y divide-gl-border overflow-hidden rounded-lg border border-gl-border bg-gl-card">
+          {filteredProjects.map((project) => (
+            <ProjectRow
+              key={project.id}
+              project={project}
+              starred={starredIds?.has(project.id) ?? false}
+              starring={starringProjects.has(project.id)}
+              refCounts={refCounts[project.id]}
+              onOpen={setSelectedProject}
+              onToggleStar={handleToggleStar}
+              onVisible={loadRefCounts}
+            />
+          ))}
+        </ul>
+      )}
+
       {selectedProject && (
-        <ProjectDetailsModal
-          project={selectedProject}
-          onClose={() => setSelectedProject(null)}
-        />
+        <ProjectDetailsModal project={selectedProject} onClose={() => setSelectedProject(null)} />
       )}
     </div>
   );

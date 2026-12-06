@@ -1,23 +1,17 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { Server, Circle, Search, Filter, Activity, CheckCircle, XCircle, Pause, TrendingUp, Clock, Cpu } from 'lucide-react';
+import { Server, Circle, Search, Activity, CheckCircle, XCircle, Pause, Share2, Clock, Cpu, RefreshCw } from 'lucide-react';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { getGitLabAPIAsync, Runner } from '@/lib/gitlab-api';
 import { formatRelativeTime, cn } from '@/lib/utils';
 import { useTheme } from '@/hooks/useTheme';
 import RunnerDetailsModal from '@/components/RunnerDetailsModal';
+import { getRunnerStatusClasses } from './runnerStatus';
 
 async function fetchRunners(force = false): Promise<Runner[]> {
   const api = await getGitLabAPIAsync();
-  const runnersList = await api.getRunners(1, 100, { force });
-
-  if (runnersList.length === 0) {
-    console.log('No runners found. This might be because:');
-    console.log('1. You have no runners configured');
-    console.log('2. You lack admin permissions (trying project runners fallback)');
-  }
-  return runnersList;
+  return api.getRunners(1, 100, { force });
 }
 
 function runnersErrorMessage(error: unknown): string {
@@ -25,8 +19,9 @@ function runnersErrorMessage(error: unknown): string {
 }
 
 export default function RunnersTab() {
-  const { runners, setRunners } = useDashboardStore();
-  const { theme, textPrimary, textSecondary, card, input, inputFocus } = useTheme();
+  const runners = useDashboardStore((s) => s.runners);
+  const setRunners = useDashboardStore((s) => s.setRunners);
+  const { input, inputFocus, btnSecondary } = useTheme();
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,7 +58,9 @@ export default function RunnersTab() {
   useEffect(() => {
     let ignore = false;
     fetchRunners()
-      .then(setRunners)
+      .then((list) => {
+        if (!ignore) setRunners(list);
+      })
       .catch((error) => {
         console.error('Failed to load runners:', error);
         if (!ignore) setError(runnersErrorMessage(error));
@@ -75,19 +72,6 @@ export default function RunnersTab() {
       ignore = true;
     };
   }, [setRunners]);
-
-  const getRunnerStatusColor = (status: string) => {
-    switch (status) {
-      case 'online':
-        return 'text-green-500 bg-green-500/10 border-green-500/20';
-      case 'offline':
-        return 'text-red-500 bg-red-500/10 border-red-500/20';
-      case 'paused':
-        return 'text-yellow-500 bg-yellow-500/10 border-yellow-500/20';
-      default:
-        return 'text-gray-500 bg-gray-500/10 border-gray-500/20';
-    }
-  };
 
   // Filter runners
   const filteredRunners = useMemo(() => {
@@ -124,420 +108,237 @@ export default function RunnersTab() {
     };
   }, [runners]);
 
+  type StatKey = 'all' | 'online' | 'offline' | 'paused' | 'shared' | 'dedicated';
+  const statCards: Array<{ key: StatKey; label: string; value: number; icon: typeof Server; tone: string; onClick: () => void; active: boolean }> = [
+    {
+      key: 'all', label: 'Total', value: stats.total, icon: Server, tone: 'text-gl-text-subtle',
+      active: statusFilter === 'all' && typeFilter === 'all' && sharingFilter === 'all',
+      onClick: () => { setStatusFilter('all'); setTypeFilter('all'); setSharingFilter('all'); },
+    },
+    {
+      key: 'online', label: 'Online', value: stats.online, icon: CheckCircle, tone: 'text-gl-success',
+      active: statusFilter === 'online',
+      onClick: () => { setStatusFilter('online'); setSharingFilter('all'); },
+    },
+    {
+      key: 'offline', label: 'Offline', value: stats.offline, icon: XCircle, tone: 'text-gl-neutral',
+      active: statusFilter === 'offline',
+      onClick: () => { setStatusFilter('offline'); setSharingFilter('all'); },
+    },
+    {
+      key: 'paused', label: 'Paused', value: stats.paused, icon: Pause, tone: 'text-gl-warning',
+      active: statusFilter === 'paused',
+      onClick: () => { setStatusFilter('paused'); setSharingFilter('all'); },
+    },
+    {
+      key: 'shared', label: 'Shared', value: stats.shared, icon: Share2, tone: 'text-gl-text-subtle',
+      active: sharingFilter === 'shared',
+      onClick: () => { setSharingFilter(sharingFilter === 'shared' ? 'all' : 'shared'); setStatusFilter('all'); },
+    },
+    {
+      key: 'dedicated', label: 'Dedicated', value: stats.dedicated, icon: Activity, tone: 'text-gl-text-subtle',
+      active: sharingFilter === 'dedicated',
+      onClick: () => { setSharingFilter(sharingFilter === 'dedicated' ? 'all' : 'dedicated'); setStatusFilter('all'); },
+    },
+  ];
+
+  const clearFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('all');
+    setTypeFilter('all');
+    setSharingFilter('all');
+  };
+
+  const buttonClass = `inline-flex h-8 items-center gap-2 rounded-md px-3 text-sm font-medium ${btnSecondary} ${inputFocus}`;
+  const fieldClass = `h-8 rounded-md border text-sm ${input} ${inputFocus}`;
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className={`text-3xl font-bold mb-2 ${textPrimary}`}>Runners</h1>
-          <p className={textSecondary}>Monitor and manage GitLab CI/CD runners</p>
+          <h1 className="text-2xl font-semibold text-gl-text">Runners</h1>
+          <p className="mt-1 text-gl-text-subtle">Monitor and manage GitLab CI/CD runners</p>
         </div>
-        <button
-          onClick={loadRunners}
-          disabled={isLoading}
-          className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition-colors disabled:opacity-50 flex items-center gap-2"
-        >
-          <Server className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+        <button type="button" onClick={loadRunners} disabled={isLoading} className={buttonClass}>
+          <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} aria-hidden />
           Refresh
         </button>
       </div>
 
-      {/* Error Message */}
       {error && (
-        <div className={`rounded-xl p-4 border ${
-          theme === 'light'
-            ? 'bg-red-50 border-red-200 text-red-800'
-            : 'bg-red-500/10 border-red-500/20 text-red-400'
-        }`}>
-          <p className="font-semibold">Error loading runners:</p>
-          <p className="text-sm mt-1">{error}</p>
+        <div role="alert" className="rounded-lg border border-gl-danger/30 bg-gl-danger-bg px-4 py-3 text-sm">
+          <p className="font-semibold text-gl-text">Error loading runners:</p>
+          <p className="mt-1 text-gl-text-subtle">{error}</p>
         </div>
       )}
 
-      {/* Statistics Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-        <button
-          onClick={() => {
-            setStatusFilter('all');
-            setTypeFilter('all');
-            setSharingFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-blue-50 to-blue-100 border-blue-200 hover:from-blue-100 hover:to-blue-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-blue-500/10 to-blue-600/20 border-blue-500/30 hover:from-blue-500/20 hover:to-blue-600/30 hover:border-blue-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-blue-500/20' : 'bg-blue-500/10'
-            }`}>
-              <Server className="w-5 h-5 text-blue-500" />
-            </div>
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
+        {statCards.map(({ key, label, value, icon: Icon, tone, onClick, active }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={onClick}
+            aria-pressed={active}
+            className={cn(
+              'flex items-center gap-3 rounded-lg border bg-gl-card p-4 text-left hover:border-gl-border-strong',
+              active && key !== 'all' ? 'border-gl-focus' : 'border-gl-border'
+            )}
+          >
+            <Icon className={cn('h-5 w-5 shrink-0', tone)} aria-hidden />
             <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-blue-700' : 'text-blue-400'}`}>Total</p>
-              <p className={`text-2xl font-bold ${textPrimary}`}>{stats.total}</p>
+              <p className="text-sm text-gl-text-subtle">{label}</p>
+              <p className="tabular text-2xl font-semibold text-gl-text">{value}</p>
             </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            setStatusFilter('online');
-            setSharingFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-green-50 to-green-100 border-green-200 hover:from-green-100 hover:to-green-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-green-500/10 to-green-600/20 border-green-500/30 hover:from-green-500/20 hover:to-green-600/30 hover:border-green-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-green-500/20' : 'bg-green-500/10'
-            }`}>
-              <CheckCircle className="w-5 h-5 text-green-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-green-700' : 'text-green-400'}`}>Online</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-green-600' : 'text-green-500'}`}>{stats.online}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            setStatusFilter('offline');
-            setSharingFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-red-50 to-red-100 border-red-200 hover:from-red-100 hover:to-red-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-red-500/10 to-red-600/20 border-red-500/30 hover:from-red-500/20 hover:to-red-600/30 hover:border-red-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-red-500/20' : 'bg-red-500/10'
-            }`}>
-              <XCircle className="w-5 h-5 text-red-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-red-700' : 'text-red-400'}`}>Offline</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-red-600' : 'text-red-500'}`}>{stats.offline}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            setStatusFilter('paused');
-            setSharingFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-yellow-50 to-yellow-100 border-yellow-200 hover:from-yellow-100 hover:to-yellow-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-yellow-500/10 to-yellow-600/20 border-yellow-500/30 hover:from-yellow-500/20 hover:to-yellow-600/30 hover:border-yellow-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-yellow-500/20' : 'bg-yellow-500/10'
-            }`}>
-              <Pause className="w-5 h-5 text-yellow-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-yellow-700' : 'text-yellow-400'}`}>Paused</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-yellow-600' : 'text-yellow-500'}`}>{stats.paused}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            setSharingFilter(sharingFilter === 'shared' ? 'all' : 'shared');
-            setStatusFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-purple-50 to-purple-100 border-purple-200 hover:from-purple-100 hover:to-purple-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-purple-500/10 to-purple-600/20 border-purple-500/30 hover:from-purple-500/20 hover:to-purple-600/30 hover:border-purple-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-purple-500/20' : 'bg-purple-500/10'
-            }`}>
-              <TrendingUp className="w-5 h-5 text-purple-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-purple-700' : 'text-purple-400'}`}>Shared</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-purple-600' : textPrimary}`}>{stats.shared}</p>
-            </div>
-          </div>
-        </button>
-
-        <button
-          onClick={() => {
-            setSharingFilter(sharingFilter === 'dedicated' ? 'all' : 'dedicated');
-            setStatusFilter('all');
-          }}
-          className={`rounded-xl p-4 text-left transition-all cursor-pointer border ${
-            theme === 'light'
-              ? 'bg-linear-to-br from-orange-50 to-orange-100 border-orange-200 hover:from-orange-100 hover:to-orange-200 shadow-xs hover:shadow-md hover:scale-[1.02]'
-              : 'bg-linear-to-br from-orange-500/10 to-orange-600/20 border-orange-500/30 hover:from-orange-500/20 hover:to-orange-600/30 hover:border-orange-500/50'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-              theme === 'light' ? 'bg-orange-500/20' : 'bg-orange-500/10'
-            }`}>
-              <Activity className="w-5 h-5 text-orange-500" />
-            </div>
-            <div>
-              <p className={`text-xs ${theme === 'light' ? 'text-orange-700' : 'text-orange-400'}`}>Dedicated</p>
-              <p className={`text-2xl font-bold ${theme === 'light' ? 'text-orange-600' : textPrimary}`}>{stats.dedicated}</p>
-            </div>
-          </div>
-        </button>
+          </button>
+        ))}
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-4">
-        <div className="flex-1 min-w-[200px] relative">
-          <Search className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" aria-hidden />
           <input
             type="text"
             placeholder="Search runners..."
+            aria-label="Search runners"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className={`w-full pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
+            className={`${fieldClass} w-full pl-8 pr-3`}
           />
         </div>
 
-        <div className="relative">
-          <Filter className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className={`pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
-          >
-            <option value="all">All Status</option>
-            <option value="online">Online</option>
-            <option value="offline">Offline</option>
-            <option value="paused">Paused</option>
-          </select>
-        </div>
+        <select
+          value={statusFilter}
+          aria-label="Status"
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className={`${fieldClass} px-2`}
+        >
+          <option value="all">All Status</option>
+          <option value="online">Online</option>
+          <option value="offline">Offline</option>
+          <option value="paused">Paused</option>
+        </select>
 
-        <div className="relative">
-          <Server className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className={`pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
-          >
-            <option value="all">All Types</option>
-            <option value="instance_type">Instance</option>
-            <option value="group_type">Group</option>
-            <option value="project_type">Project</option>
-          </select>
-        </div>
+        <select
+          value={typeFilter}
+          aria-label="Runner type"
+          onChange={(e) => setTypeFilter(e.target.value)}
+          className={`${fieldClass} px-2`}
+        >
+          <option value="all">All Types</option>
+          <option value="instance_type">Instance</option>
+          <option value="group_type">Group</option>
+          <option value="project_type">Project</option>
+        </select>
 
-        <div className={`px-3 py-2 rounded-lg ${card} border ${theme === 'light' ? 'border-[#d2d2d7]' : 'border-zinc-800'}`}>
-          <span className={`text-sm ${textSecondary}`}>
-            Showing <span className={`font-semibold ${textPrimary}`}>{filteredRunners.length}</span> of <span className={`font-semibold ${textPrimary}`}>{runners.length}</span>
-          </span>
-        </div>
+        <span className="text-sm text-gl-text-subtle">
+          Showing <span className="tabular font-semibold text-gl-text">{filteredRunners.length}</span> of{' '}
+          <span className="tabular font-semibold text-gl-text">{runners.length}</span>
+        </span>
       </div>
 
-      {/* Loading State */}
       {isLoading && runners.length === 0 ? (
-        <div className={`rounded-xl p-12 text-center ${card} ${theme === 'light' ? 'shadow-xs' : ''}`}>
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto mb-4"></div>
-          <p className={textSecondary}>Loading runners...</p>
+        <div className="rounded-lg border border-gl-border bg-gl-card p-12 text-center">
+          <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-gl-border border-t-gl-blue" />
+          <p className="text-gl-text-subtle">Loading runners...</p>
         </div>
       ) : runners.length === 0 ? (
-        /* Empty State */
-        <div className={`rounded-xl p-12 text-center ${card} ${theme === 'light' ? 'shadow-xs' : ''}`}>
-          <Server className={`w-16 h-16 mx-auto mb-4 ${theme === 'light' ? 'text-[#86868b]' : 'text-zinc-700'}`} />
-          <p className={`text-lg ${textSecondary}`}>No runners found</p>
-          <p className={`text-sm mt-2 ${theme === 'light' ? 'text-[#86868b]' : 'text-zinc-600'}`}>
-            This might happen if:
-          </p>
-          <ul className={`text-sm mt-2 ${textSecondary} text-left max-w-md mx-auto`}>
-            <li>• No runners are configured for your projects</li>
-            <li>• You don&apos;t have admin access to view all runners</li>
-            <li>• Your projects use shared runners only</li>
+        <div className="rounded-lg border border-gl-border bg-gl-card p-12 text-center">
+          <Server className="mx-auto mb-3 h-10 w-10 text-gl-text-muted" aria-hidden />
+          <p className="font-semibold text-gl-text">No runners found</p>
+          <p className="mt-2 text-sm text-gl-text-subtle">This might happen if:</p>
+          <ul className="mx-auto mt-2 max-w-md list-disc pl-5 text-left text-sm text-gl-text-subtle">
+            <li>No runners are configured for your projects</li>
+            <li>You don&apos;t have admin access to view all runners</li>
+            <li>Your projects use shared runners only</li>
           </ul>
-          <button
-            onClick={loadRunners}
-            className="mt-4 px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition-colors"
-          >
+          <button type="button" onClick={loadRunners} className={`${buttonClass} mt-4`}>
             Try Again
           </button>
         </div>
       ) : filteredRunners.length === 0 ? (
-        /* No Results */
-        <div className={`rounded-xl p-12 text-center ${card} ${theme === 'light' ? 'shadow-xs' : ''}`}>
-          <Search className={`w-16 h-16 mx-auto mb-4 ${theme === 'light' ? 'text-[#86868b]' : 'text-zinc-700'}`} />
-          <p className={`text-lg ${textSecondary}`}>No runners match your filters</p>
-          <button
-            onClick={() => {
-              setSearchTerm('');
-              setStatusFilter('all');
-              setTypeFilter('all');
-              setSharingFilter('all');
-            }}
-            className="mt-4 px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition-colors"
-          >
+        <div className="rounded-lg border border-gl-border bg-gl-card p-12 text-center">
+          <Search className="mx-auto mb-3 h-10 w-10 text-gl-text-muted" aria-hidden />
+          <p className="text-gl-text-subtle">No runners match your filters</p>
+          <button type="button" onClick={clearFilters} className={`${buttonClass} mt-4`}>
             Clear Filters
           </button>
         </div>
       ) : (
-        /* Runners Grid */
-        <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+        <ul className="divide-y divide-gl-border overflow-hidden rounded-lg border border-gl-border bg-gl-card">
           {filteredRunners.map((runner) => (
-            <button
-              key={runner.id}
-              onClick={() => handleRunnerClick(runner)}
-              className={`rounded-xl p-5 text-left transition-all cursor-pointer ${card} ${
-                theme === 'light'
-                  ? 'shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.12)] hover:scale-[1.02]'
-                  : 'hover:border-zinc-700 hover:bg-zinc-800/50'
-              }`}
-            >
-              {/* Header */}
-              <div className="flex items-start justify-between mb-4">
-                <div className="flex items-center gap-3 flex-1 min-w-0">
-                  <div className={cn(
-                    'w-10 h-10 rounded-lg flex items-center justify-center shrink-0',
-                    runner.status === 'online'
-                      ? 'bg-linear-to-br from-green-500 to-emerald-600'
-                      : runner.status === 'paused'
-                      ? 'bg-linear-to-br from-yellow-500 to-orange-600'
-                      : 'bg-linear-to-br from-gray-500 to-gray-600'
-                  )}>
-                    <Server className="w-5 h-5 text-white" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h3 className={`font-semibold text-sm truncate ${textPrimary}`}>
+            <li key={runner.id}>
+              <button
+                type="button"
+                onClick={() => handleRunnerClick(runner)}
+                className="grid w-full grid-cols-1 gap-3 px-4 py-3 text-left hover:bg-gl-hover md:grid-cols-12 md:items-center"
+              >
+                <div className="flex min-w-0 items-start gap-3 md:col-span-5">
+                  <span
+                    className={cn(
+                      'mt-0.5 inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold capitalize',
+                      getRunnerStatusClasses(runner.status)
+                    )}
+                  >
+                    <Circle className="h-1.5 w-1.5 fill-current" aria-hidden />
+                    {runner.status.replace('_', ' ')}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="truncate font-semibold text-gl-text">
                       {runner.description || runner.name || `Runner #${runner.id}`}
                     </h3>
-                    <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                      <span className={`text-xs ${textSecondary}`}>
-                        {runner.runner_type}
-                      </span>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="tabular text-gl-text-subtle">#{runner.id}</span>
+                      <span className="text-gl-text-subtle">{runner.runner_type}</span>
                       {runner.is_shared && (
-                        <span className={`text-xs px-1.5 py-0.5 rounded ${
-                          theme === 'light' ? 'bg-blue-50 text-blue-600' : 'bg-blue-500/10 text-blue-400'
-                        }`}>
-                          Shared
-                        </span>
+                        <span className="rounded-full border border-gl-info/30 bg-gl-info-bg px-1.5 text-gl-info">Shared</span>
                       )}
-                      {/* Tags */}
-                      {runner.tag_list && runner.tag_list.length > 0 && runner.tag_list.map((tag) => (
-                        <span key={tag} className={`text-xs px-1.5 py-0.5 rounded ${
-                          theme === 'light' ? 'bg-orange-50 text-orange-600' : 'bg-orange-500/10 text-orange-400'
-                        }`}>
+                      {runner.tag_list?.map((tag) => (
+                        <span key={tag} className="rounded-full border border-gl-border bg-gl-neutral-bg px-1.5 text-gl-text-subtle">
                           {tag}
                         </span>
                       ))}
                     </div>
                   </div>
                 </div>
-                <div className={cn(
-                  'px-2 py-1 rounded-md border text-xs font-semibold uppercase flex items-center gap-1.5 shrink-0',
-                  getRunnerStatusColor(runner.status)
-                )}>
-                  <Circle className={cn('w-1.5 h-1.5 fill-current', runner.online && 'animate-pulse')} />
-                  <span>{runner.status}</span>
-                </div>
-              </div>
 
-              {/* Info Grid */}
-              <div className="grid grid-cols-2 gap-3 mb-4">
-                <div className={`rounded-lg p-2 ${theme === 'light' ? 'bg-[#f5f5f7]' : 'bg-zinc-800/50'}`}>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Cpu className={`w-3.5 h-3.5 ${textSecondary}`} />
-                    <span className={`text-xs ${textSecondary}`}>Platform</span>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4 md:col-span-7">
+                  <div className="min-w-0">
+                    <dt className="flex items-center gap-1 text-gl-text-subtle"><Cpu className="h-3 w-3" aria-hidden />Platform</dt>
+                    <dd className="truncate text-sm text-gl-text">{runner.platform || 'N/A'}</dd>
                   </div>
-                  <p className={`text-sm font-medium truncate ${textPrimary}`}>
-                    {runner.platform || 'N/A'}
-                  </p>
-                </div>
-
-                <div className={`rounded-lg p-2 ${theme === 'light' ? 'bg-[#f5f5f7]' : 'bg-zinc-800/50'}`}>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Clock className={`w-3.5 h-3.5 ${textSecondary}`} />
-                    <span className={`text-xs ${textSecondary}`}>Created</span>
+                  <div className="min-w-0">
+                    <dt className="flex items-center gap-1 text-gl-text-subtle"><Activity className="h-3 w-3" aria-hidden />Version</dt>
+                    <dd className="truncate font-mono text-sm text-gl-text">{runner.version || 'N/A'}</dd>
                   </div>
-                  <p className={`text-sm font-medium truncate ${textPrimary}`}>
-                    {runner.created_at ? formatRelativeTime(runner.created_at) : 'N/A'}
-                  </p>
-                </div>
-
-                <div className={`rounded-lg p-2 ${theme === 'light' ? 'bg-[#f5f5f7]' : 'bg-zinc-800/50'}`}>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Activity className={`w-3.5 h-3.5 ${textSecondary}`} />
-                    <span className={`text-xs ${textSecondary}`}>Version</span>
+                  <div className="min-w-0">
+                    <dt className="flex items-center gap-1 text-gl-text-subtle"><Clock className="h-3 w-3" aria-hidden />Created</dt>
+                    <dd className="tabular truncate text-sm text-gl-text">
+                      {runner.created_at ? formatRelativeTime(runner.created_at) : 'N/A'}
+                    </dd>
                   </div>
-                  <p className={`text-sm font-mono truncate ${textPrimary}`}>
-                    {runner.version || 'N/A'}
-                  </p>
-                </div>
-
-                <div className={`rounded-lg p-2 ${theme === 'light' ? 'bg-[#f5f5f7]' : 'bg-zinc-800/50'}`}>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Clock className={`w-3.5 h-3.5 ${textSecondary}`} />
-                    <span className={`text-xs ${textSecondary}`}>Last Contact</span>
+                  <div className="min-w-0">
+                    <dt className="flex items-center gap-1 text-gl-text-subtle"><Clock className="h-3 w-3" aria-hidden />Last Contact</dt>
+                    <dd className="tabular truncate text-sm text-gl-text">
+                      {runner.contacted_at ? formatRelativeTime(runner.contacted_at) : 'Never'}
+                    </dd>
                   </div>
-                  <p className={`text-sm font-medium truncate ${textPrimary}`}>
-                    {runner.contacted_at ? formatRelativeTime(runner.contacted_at) : 'Never'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Projects */}
-              {runner.projects && runner.projects.length > 0 && (
-                <div className={`pt-3 border-t ${theme === 'light' ? 'border-[#d2d2d7]' : 'border-zinc-800'}`}>
-                  <p className={`text-xs mb-2 ${textSecondary}`}>
-                    Projects ({runner.projects.length})
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {runner.projects.slice(0, 2).map((project) => (
-                      <span
-                        key={project.id}
-                        className={`text-xs px-2 py-1 rounded truncate max-w-[120px] ${
-                          theme === 'light'
-                            ? 'bg-[#f5f5f7] text-[#6e6e73] border border-[#d2d2d7]'
-                            : 'bg-zinc-800 text-zinc-300'
-                        }`}
-                        title={project.name}
-                      >
-                        {project.name}
+                  {runner.projects && runner.projects.length > 0 && (
+                    <div className="col-span-full min-w-0 text-gl-text-subtle">
+                      Projects (<span className="tabular">{runner.projects.length}</span>):{' '}
+                      <span className="text-gl-text">
+                        {runner.projects.slice(0, 2).map((project) => project.name).join(', ')}
+                        {runner.projects.length > 2 && ` +${runner.projects.length - 2}`}
                       </span>
-                    ))}
-                    {runner.projects.length > 2 && (
-                      <span className={`text-xs px-2 py-1 rounded ${
-                        theme === 'light' ? 'bg-[#f5f5f7] text-[#6e6e73]' : 'bg-zinc-800 text-zinc-400'
-                      }`}>
-                        +{runner.projects.length - 2}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-            </button>
+                    </div>
+                  )}
+                </dl>
+              </button>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
-      {/* Runner Details Modal */}
-      <RunnerDetailsModal
-        runner={selectedRunner}
-        isOpen={isModalOpen}
-        onClose={handleCloseModal}
-      />
+      <RunnerDetailsModal runner={selectedRunner} isOpen={isModalOpen} onClose={handleCloseModal} />
     </div>
   );
 }

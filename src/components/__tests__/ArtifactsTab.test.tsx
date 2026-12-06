@@ -1,17 +1,9 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ArtifactsTab from '../ArtifactsTab';
 
-jest.mock('@/hooks/useTheme', () => ({
-  useTheme: () => ({ theme: 'dark', card: '', textPrimary: '', textSecondary: '' }),
-}));
-
 const mockNotifyError = jest.fn();
 jest.mock('@/hooks/useNotifications', () => ({
   useNotifications: () => ({ notifySuccess: jest.fn(), notifyError: mockNotifyError }),
-}));
-
-jest.mock('@/store/dashboard-store', () => ({
-  useDashboardStore: () => ({}),
 }));
 
 const mockGetAllArtifacts = jest.fn();
@@ -60,6 +52,29 @@ describe('ArtifactsTab loading', () => {
     expect(await screen.findByText('No Artifacts Found')).toBeInTheDocument();
     expect(mockNotifyError).toHaveBeenCalledWith('Load Failed', 'Failed to load artifacts');
     jest.restoreAllMocks();
+  });
+});
+
+describe('ArtifactsTab links', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('links to the job page GitLab reported, never a hardcoded gitlab.com path', async () => {
+    mockGetAllArtifacts.mockResolvedValue([artifactJob]);
+    render(<ArtifactsTab />);
+
+    const link = await screen.findByRole('link', { name: 'Open in GitLab' });
+    expect(link).toHaveAttribute('href', 'https://gitlab.example.com/group/app/-/jobs/42');
+    expect(link.getAttribute('href')).not.toContain('gitlab.com/');
+  });
+
+  it('hides the link when GitLab did not report a job URL', async () => {
+    mockGetAllArtifacts.mockResolvedValue([{ ...artifactJob, web_url: '' }]);
+    render(<ArtifactsTab />);
+
+    await screen.findByTitle('Download artifacts');
+    expect(screen.queryByRole('link', { name: 'Open in GitLab' })).not.toBeInTheDocument();
   });
 });
 
