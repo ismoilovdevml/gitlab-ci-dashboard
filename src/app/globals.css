@@ -3,61 +3,146 @@
 /* ThemeProvider toggles `.dark` / `.light` on <html>; keep v3's class-based `dark:` behaviour. */
 @custom-variant dark (&:is(.dark *));
 
-@theme {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+/*
+  GitLab Pajamas design tokens.
+  Components use the semantic `gl-*` utilities (bg-gl-canvas, text-gl-text,
+  border-gl-border, bg-gl-blue …). The values below switch with the theme, so a
+  component never needs an `isDark ? … : …` branch for these colours.
+*/
+@theme inline {
+  --font-sans: var(--font-gitlab-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, sans-serif;
+  --font-mono: var(--font-gitlab-mono), 'JetBrains Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 
-  --animate-pulse-slow: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  --color-background: var(--gl-canvas);
+  --color-foreground: var(--gl-text);
 
-  /* Login page: drifting background icons and the error banner. */
-  --animate-float: float 6s ease-in-out infinite;
-  --animate-shake: shake 0.5s ease-in-out;
+  /* Surfaces */
+  --color-gl-canvas: var(--gl-canvas);
+  --color-gl-subtle: var(--gl-subtle);
+  --color-gl-card: var(--gl-card);
+  --color-gl-raised: var(--gl-raised);
+  --color-gl-hover: var(--gl-hover);
+  --color-gl-selected: var(--gl-selected);
+  --color-gl-log: var(--gl-log);
 
-  @keyframes float {
-    0%, 100% {
-      transform: translateY(0px) translateX(0px);
-    }
-    25% {
-      transform: translateY(-20px) translateX(10px);
-    }
-    50% {
-      transform: translateY(-10px) translateX(-10px);
-    }
-    75% {
-      transform: translateY(-30px) translateX(5px);
-    }
-  }
+  /* Borders */
+  --color-gl-border: var(--gl-border);
+  --color-gl-border-strong: var(--gl-border-strong);
 
-  @keyframes shake {
-    0%, 100% {
-      transform: translateX(0);
-    }
-    10%, 30%, 50%, 70%, 90% {
-      transform: translateX(-4px);
-    }
-    20%, 40%, 60%, 80% {
-      transform: translateX(4px);
-    }
-  }
+  /* Text */
+  --color-gl-text: var(--gl-text);
+  --color-gl-text-subtle: var(--gl-text-subtle);
+  --color-gl-text-muted: var(--gl-text-muted);
+
+  /* Actions */
+  --color-gl-blue: var(--gl-blue);
+  --color-gl-blue-hover: var(--gl-blue-hover);
+  --color-gl-blue-subtle: var(--gl-blue-subtle);
+  --color-gl-link: var(--gl-link);
+  --color-gl-focus: var(--gl-focus);
+  --color-gl-brand: #fc6d26;
+
+  /* Status (pipeline / job states, alerts) */
+  --color-gl-success: var(--gl-success);
+  --color-gl-success-bg: var(--gl-success-bg);
+  --color-gl-danger: var(--gl-danger);
+  --color-gl-danger-bg: var(--gl-danger-bg);
+  --color-gl-info: var(--gl-info);
+  --color-gl-info-bg: var(--gl-info-bg);
+  --color-gl-warning: var(--gl-warning);
+  --color-gl-warning-bg: var(--gl-warning-bg);
+  --color-gl-neutral: var(--gl-neutral);
+  --color-gl-neutral-bg: var(--gl-neutral-bg);
 }
 
-/*
-  v3 preflight compatibility: v4 changed the default border color to currentcolor,
-  the placeholder color to 50% of the text color and the button cursor to default.
-  Components rely on the v3 defaults, so restore them.
-*/
 @layer base {
+  :root,
+  .light {
+    color-scheme: light;
+    --gl-canvas: #ffffff;
+    --gl-subtle: #fbfafd;
+    --gl-card: #ffffff;
+    --gl-raised: #ffffff;
+    --gl-hover: #ececef;
+    --gl-selected: #e9e9ec;
+    --gl-log: #18171d;
+
+    --gl-border: #dcdcde;
+    --gl-border-strong: #bfbfc3;
+
+    --gl-text: #28272d;
+    --gl-text-subtle: #626168;
+    --gl-text-muted: #737278;
+
+    --gl-blue: #1f75cb;
+    --gl-blue-hover: #1068bf;
+    --gl-blue-subtle: #e9f3fc;
+    --gl-link: #1f75cb;
+    --gl-focus: #428fdc;
+
+    --gl-success: #108548;
+    --gl-success-bg: #ecf4ee;
+    --gl-danger: #dd2b0e;
+    --gl-danger-bg: #fcf1ef;
+    --gl-info: #1f75cb;
+    --gl-info-bg: #e9f3fc;
+    --gl-warning: #ab6100;
+    --gl-warning-bg: #fdf1dd;
+    --gl-neutral: #626168;
+    --gl-neutral-bg: #ececef;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --gl-canvas: #18171d;
+    --gl-subtle: #1f1e24;
+    --gl-card: #1f1e24;
+    --gl-raised: #28272d;
+    --gl-hover: #333238;
+    --gl-selected: #3a383f;
+    --gl-log: #18171d;
+
+    --gl-border: #3a383f;
+    --gl-border-strong: #535158;
+
+    --gl-text: #ececef;
+    --gl-text-subtle: #bfbfc3;
+    --gl-text-muted: #89888d;
+
+    --gl-blue: #1f75cb;
+    --gl-blue-hover: #1068bf;
+    --gl-blue-subtle: rgba(31, 117, 203, 0.16);
+    --gl-link: #63a6e9;
+    --gl-focus: #428fdc;
+
+    --gl-success: #52b87a;
+    --gl-success-bg: rgba(82, 184, 122, 0.14);
+    --gl-danger: #f57f6c;
+    --gl-danger-bg: rgba(245, 127, 108, 0.14);
+    --gl-info: #63a6e9;
+    --gl-info-bg: rgba(99, 166, 233, 0.14);
+    --gl-warning: #e99b40;
+    --gl-warning-bg: rgba(233, 155, 64, 0.14);
+    --gl-neutral: #bfbfc3;
+    --gl-neutral-bg: rgba(191, 191, 195, 0.12);
+  }
+
+  /*
+    v3 preflight compatibility: v4 changed the default border color to currentcolor,
+    the placeholder color to 50% of the text color and the button cursor to default.
+    Components rely on the v3 defaults, so restore them (with Pajamas values).
+  */
   *,
   ::after,
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentcolor);
+    border-color: var(--gl-border, currentcolor);
   }
 
   input::placeholder,
   textarea::placeholder {
-    color: var(--color-gray-400);
+    color: var(--gl-text-muted);
   }
 
   button:not(:disabled),
@@ -65,78 +150,58 @@
     cursor: pointer;
   }
 
-  :root {
-    /* Dark theme */
-    --background: #0a0a0a;
-    --foreground: #fafafa;
-    --surface: #18181b;
-    --surface-hover: #27272a;
-    --border: #3f3f46;
-    --border-light: #52525b;
-    --text-primary: #fafafa;
-    --text-secondary: #a1a1aa;
-    --text-muted: #71717a;
-  }
-
-  [data-theme='light'] {
-    /* Apple-style modern light theme */
-    --background: #f5f5f7;
-    --foreground: #1d1d1f;
-    --surface: #ffffff;
-    --surface-hover: #f9f9f9;
-    --border: #d2d2d7;
-    --border-light: #e5e5ea;
-    --text-primary: #1d1d1f;
-    --text-secondary: #6e6e73;
-    --text-muted: #86868b;
+  html {
+    font-size: 16px;
   }
 
   body {
-    color: var(--foreground);
-    background: var(--background);
-    font-family:
-      -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-      'Ubuntu', 'Cantarell', sans-serif;
-    transition:
-      background-color 0.3s ease,
-      color 0.3s ease;
+    color: var(--gl-text);
+    background: var(--gl-canvas);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-feature-settings: 'cv05' 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--gl-focus);
+    outline-offset: 1px;
   }
 }
 
+/* Numbers, durations and timestamps line up in columns. */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
 
-/* Custom scrollbar */
+/* Scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--surface);
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--border-light);
-}
-
-/* Light theme scrollbar - Apple style */
-[data-theme="light"] ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.15);
+::-webkit-scrollbar-thumb {
+  background: var(--gl-border-strong);
   border-radius: 10px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
-[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.25);
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gl-text-muted);
   background-clip: padding-box;
 }
 
@@ -153,7 +218,7 @@
 }
 
 .animate-slideIn {
-  animation: slideIn 0.3s ease-out;
+  animation: slideIn 0.2s ease-out;
 }
 
 @keyframes slide-in-right {
@@ -168,36 +233,15 @@
 }
 
 .animate-slide-in-right {
-  animation: slide-in-right 0.3s ease-out;
+  animation: slide-in-right 0.2s ease-out;
 }
 
-/* Status indicators */
-.status-indicator {
-  position: relative;
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.status-indicator.running::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  border-radius: 50%;
-  animation: pulse 2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.5;
-    transform: scale(1.1);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
