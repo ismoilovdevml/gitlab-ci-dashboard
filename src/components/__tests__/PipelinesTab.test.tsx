@@ -188,6 +188,33 @@ describe('PipelinesTab', () => {
     expect(screen.getByText('#2101')).toBeInTheDocument();
   });
 
+  it('clears the previous project at once and ignores its late responses', async () => {
+    await renderLoaded();
+    expect(screen.getByText('#1101')).toBeInTheDocument();
+
+    let resolveSlow: (value: PipelinePage) => void = () => undefined;
+    mockGetPipelinePage.mockImplementationOnce(
+      () => new Promise<PipelinePage>((resolve) => { resolveSlow = resolve; })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /refresh/i }));
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: /api/ }));
+    expect(screen.queryByText('#1101')).not.toBeInTheDocument();
+    expect(screen.queryByText('45')).not.toBeInTheDocument();
+
+    // The project 1 refresh lands during the debounce and must not reappear.
+    await act(async () => {
+      resolveSlow(threePages(1, { page: 1 }));
+    });
+    expect(screen.queryByText('#1101')).not.toBeInTheDocument();
+
+    await flush(300);
+    expect(mockGetPipelinePage).toHaveBeenLastCalledWith(2, expect.objectContaining({ page: 1 }));
+    expect(screen.getByText('#2101')).toBeInTheDocument();
+    expect(screen.queryByText('#1101')).not.toBeInTheDocument();
+  });
+
   it('sends the status filter to GitLab through one debounced reload from page 1', async () => {
     await renderLoaded();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));

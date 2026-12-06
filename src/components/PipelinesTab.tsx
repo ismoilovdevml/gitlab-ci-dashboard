@@ -1,18 +1,19 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
-import { Search, RefreshCw, Filter, Calendar, TrendingUp, Clock, CheckCircle, XCircle, AlertCircle, BarChart3 } from 'lucide-react';
-import { Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { AlertCircle, ArrowLeft, Calendar, CheckCircle2, Clock, Filter, Loader2, RefreshCw, Search, TrendingUp, XCircle } from 'lucide-react';
 import PipelineCard from './PipelineCard';
-import JobCard from './JobCard';
-import LogViewer from './LogViewer';
+import PipelineVisualization from './PipelineVisualization';
+import PipelineStatistics from './pipelines/PipelineStatistics';
 import { useDashboardStore } from '@/store/dashboard-store';
 import { getGitLabAPIAsync } from '@/lib/gitlab-api';
 import type { Job, Pagination, Pipeline } from '@/lib/gitlab-api';
-import { formatDuration, formatPercentage } from '@/lib/utils';
+import { cn, formatDuration, formatPercentage } from '@/lib/utils';
 import { useNotifications } from '@/hooks/useNotifications';
-import { useTheme } from '@/hooks/useTheme';
+import { useJobLog } from '@/hooks/useJobLog';
+
+const LogViewer = lazy(() => import('./LogViewer'));
 
 const PIPELINES_PER_PAGE = 20;
 
@@ -23,15 +24,39 @@ function pageWindow(currentPage: number, totalPages: number): number[] {
   return Array.from({ length: size }, (_, i) => start + i);
 }
 
+const selectClass =
+  'h-8 appearance-none rounded-md border border-gl-border-strong bg-gl-raised pl-8 pr-8 text-sm text-gl-text focus:border-gl-focus focus:outline-none focus:ring-2 focus:ring-gl-focus/30';
+const selectChevron = {
+  backgroundImage:
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23737278' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")",
+  backgroundRepeat: 'no-repeat',
+  backgroundPosition: 'right 0.5rem center',
+} as const;
+const pageButton =
+  'inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-gl-border-strong bg-gl-raised px-3 text-sm text-gl-text hover:bg-gl-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus';
+
+/** GitLab single-stat tile: muted label, large tabular number. */
+function SingleStat({ icon: Icon, label, value, tone }: { icon: typeof TrendingUp; label: string; value: string | number; tone?: string }) {
+  return (
+    <div className="rounded-lg border border-gl-border bg-gl-card px-4 py-3">
+      <p className="flex items-center gap-1.5 text-sm text-gl-text-subtle">
+        <Icon className="h-4 w-4 text-gl-text-muted" aria-hidden="true" />
+        {label}
+      </p>
+      <p className={cn('tabular mt-1 text-2xl font-semibold', tone ?? 'text-gl-text')}>{value}</p>
+    </div>
+  );
+}
+
 export default function PipelinesTab() {
-  const { projects, setProjects } = useDashboardStore();
+  const projects = useDashboardStore((s) => s.projects);
+  const setProjects = useDashboardStore((s) => s.setProjects);
   const { notifyPipelineRetry, notifyPipelineCancel, notifyError } = useNotifications();
-  const { theme, card, textPrimary, textSecondary, input, inputFocus } = useTheme();
   const [selectedProject, setSelectedProject] = useState<number | null>(null);
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [selectedPipeline, setSelectedPipeline] = useState<Pipeline | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [logs, setLogs] = useState<string>('');
+  const [jobsLoading, setJobsLoading] = useState(false);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -39,8 +64,17 @@ export default function PipelinesTab() {
   const [dateRange, setDateRange] = useState<string>('7');
   const [currentPage, setCurrentPage] = useState(1);
   const [pagination, setPagination] = useState<Pagination | null>(null);
-  // Only the latest request may update the list; a slow earlier page must not overwrite it.
+  // Only the latest request may update the list; a slow earlier page (or a page of the
+  // previously selected project) must not overwrite it.
   const latestRequest = useRef(0);
+  const latestJobsRequest = useRef(0);
+
+  const jobLog = useJobLog({
+    projectId: selectedJob?.pipeline.project_id ?? selectedProject ?? 0,
+    jobId: selectedJob?.id ?? null,
+    status: selectedJob?.status,
+    active: selectedJob !== null,
+  });
 
   const loadPipelines = async (page: number = currentPage) => {
     if (!selectedProject) return;
@@ -112,6 +146,17 @@ export default function PipelinesTab() {
 
   const handleSelectProject = (projectId: number) => {
     if (projectId === selectedProject) return;
+    // Drop everything that belonged to the previous project and invalidate its requests.
+    latestRequest.current += 1;
+    latestJobsRequest.current += 1;
+    setPipelines([]);
+    setPagination(null);
+    setSelectedPipeline(null);
+    setJobs([]);
+    setJobsLoading(false);
+    setSelectedJob(null);
+    jobLog.reset();
+    setIsLoading(false);
     setSelectedProject(projectId);
     reloadFromFirstPage(projectId);
   };
@@ -133,26 +178,31 @@ export default function PipelinesTab() {
   };
 
   const loadPipelineJobs = async (pipeline: Pipeline) => {
+    const requestId = ++latestJobsRequest.current;
+    setSelectedPipeline(pipeline);
+    setJobs([]);
+    setJobsLoading(true);
     try {
-      setSelectedPipeline(pipeline);
       const api = await getGitLabAPIAsync();
       const jobsList = await api.getPipelineJobs(pipeline.project_id, pipeline.id);
-      setJobs(jobsList);
+      if (requestId === latestJobsRequest.current) setJobs(jobsList);
     } catch (error) {
       console.error('Failed to load jobs:', error);
+    } finally {
+      if (requestId === latestJobsRequest.current) setJobsLoading(false);
     }
   };
 
-  const loadJobLogs = async (job: Job) => {
-    try {
-      setSelectedJob(job);
-      const api = await getGitLabAPIAsync();
-      const jobLogs = await api.getJobTrace(job.pipeline.project_id, job.id);
-      setLogs(jobLogs);
-    } catch (error) {
-      console.error('Failed to load logs:', error);
-      setLogs('Failed to load logs');
-    }
+  const backToPipelines = () => {
+    latestJobsRequest.current += 1;
+    setSelectedPipeline(null);
+    setJobs([]);
+    setJobsLoading(false);
+  };
+
+  const closeLog = () => {
+    setSelectedJob(null);
+    jobLog.reset();
   };
 
   const handleRetryPipeline = async (pipeline: Pipeline) => {
@@ -220,262 +270,102 @@ export default function PipelinesTab() {
   const statsArePageOnly =
     pagination?.total != null ? pagination.total > pipelines.length : showPagination;
   const pageSuffix = statsArePageOnly ? ' (this page)' : '';
-  const pageButtonIdle =
-    theme === 'light'
-      ? 'bg-white border border-gray-300 text-gray-900 hover:bg-gray-50'
-      : 'bg-zinc-900 border border-zinc-800 text-white hover:bg-zinc-800';
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div>
-        <h1 className={`text-3xl font-bold mb-2 ${textPrimary}`}>Pipelines</h1>
-        <p className={textSecondary}>Browse and manage CI/CD pipelines</p>
+        <h1 className="text-2xl font-semibold text-gl-text">Pipelines</h1>
+        <p className="mt-1 text-sm text-gl-text-subtle">Browse and manage CI/CD pipelines</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Projects Sidebar */}
-        <div className="lg:col-span-3 space-y-4">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Projects */}
+        <div className="space-y-3 lg:col-span-3">
           <div className="relative">
-            <Search className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" />
             <input
               type="text"
               placeholder="Search projects..."
+              aria-label="Search projects"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className={`w-full pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
+              className="h-8 w-full rounded-md border border-gl-border-strong bg-gl-raised pl-8 pr-3 text-sm text-gl-text placeholder-gl-text-muted focus:border-gl-focus focus:outline-none focus:ring-2 focus:ring-gl-focus/30"
             />
           </div>
 
-          <div className={`rounded-xl overflow-hidden border ${theme === 'light' ? 'border-gray-200' : 'border-zinc-800'} ${card}`}>
-            <div className="max-h-72 lg:max-h-[600px] overflow-y-auto custom-scrollbar">
-              {filteredProjects.map((project, index) => (
-                <button
-                  key={project.id}
-                  onClick={() => handleSelectProject(project.id)}
-                  className={`w-full text-left px-4 py-3 transition-all duration-300 hover:scale-[1.02] ${
-                    theme === 'light'
-                      ? `border-b border-gray-200 hover:bg-gray-50 ${
-                          selectedProject === project.id
-                            ? 'bg-linear-to-r from-orange-50 to-orange-100/50 border-l-4 border-l-orange-500 shadow-xs'
-                            : ''
-                        }`
-                      : `border-b border-zinc-800 hover:bg-zinc-800/50 ${
-                          selectedProject === project.id
-                            ? 'bg-linear-to-r from-orange-500/10 to-orange-500/5 border-l-4 border-l-orange-500 shadow-lg shadow-orange-500/10'
-                            : ''
-                        }`
-                  }`}
-                  style={{
-                    animationDelay: `${index * 30}ms`,
-                    animation: 'fadeInUp 0.3s ease-out forwards'
-                  }}
-                >
-                  <div className="flex items-center gap-3">
-                    {project.avatar_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={project.avatar_url}
-                        alt={project.name}
-                        className="w-10 h-10 rounded-lg object-cover border border-orange-500/30"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-lg bg-linear-to-br from-orange-500 to-red-600 flex items-center justify-center shadow-md">
-                        <span className="text-white font-bold text-sm">
+          <div className="overflow-hidden rounded-lg border border-gl-border bg-gl-card">
+            <ul className="custom-scrollbar max-h-72 divide-y divide-gl-border overflow-y-auto lg:max-h-[600px]">
+              {filteredProjects.map((project) => {
+                const selected = selectedProject === project.id;
+                return (
+                  <li key={project.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectProject(project.id)}
+                      aria-current={selected ? 'true' : undefined}
+                      className={cn(
+                        'flex w-full items-center gap-3 border-l-2 px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gl-focus',
+                        selected ? 'border-l-gl-blue bg-gl-selected' : 'border-l-transparent hover:bg-gl-hover',
+                      )}
+                    >
+                      {project.avatar_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={project.avatar_url} alt="" className="h-8 w-8 shrink-0 rounded-md border border-gl-border object-cover" />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gl-neutral-bg text-sm font-semibold text-gl-text-subtle"
+                        >
                           {project.name.charAt(0).toUpperCase()}
                         </span>
-                      </div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-semibold truncate ${selectedProject === project.id ? 'text-orange-600' : textPrimary}`}>
-                        {project.name}
-                      </p>
-                      <p className={`text-xs truncate ${textSecondary}`}>{project.namespace.name}</p>
-                    </div>
-                    {selectedProject === project.id && (
-                      <div className="shrink-0 w-2 h-2 rounded-full bg-orange-500 animate-pulse" />
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className={cn('block truncate text-sm text-gl-text', selected && 'font-semibold')}>{project.name}</span>
+                        <span className="block truncate text-xs text-gl-text-subtle">{project.namespace.name}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         </div>
 
-        {/* Pipelines List */}
-        <div className={`lg:col-span-9 min-w-0 space-y-4 `}>
-          {/* Statistics Cards */}
+        {/* Pipelines */}
+        <div className="min-w-0 space-y-4 lg:col-span-9">
           {selectedProject && (
-            <div className={`grid grid-cols-2 md:grid-cols-4 gap-4 `}>
-              <div className={`rounded-xl p-4 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-blue-50 to-blue-100 border-blue-200 hover:from-blue-100 hover:to-blue-200 shadow-xs hover:shadow-md'
-                  : 'bg-linear-to-br from-blue-500/10 to-blue-600/20 border-blue-500/30 hover:from-blue-500/20 hover:to-blue-600/30'
-              }`}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                    theme === 'light' ? 'bg-blue-500/20' : 'bg-blue-500/10'
-                  }`}>
-                    <TrendingUp className="w-5 h-5 text-blue-500" />
-                  </div>
-                  <div>
-                    <p className={`text-xs ${theme === 'light' ? 'text-blue-700' : 'text-blue-400'}`}>{pagination?.total == null && statsArePageOnly ? 'Runs (this page)' : 'Total Runs'}</p>
-                    <p className={`text-2xl font-bold ${textPrimary}`}>{pagination?.total ?? stats.total}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className={`rounded-xl p-4 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-green-50 to-green-100 border-green-200 hover:from-green-100 hover:to-green-200 shadow-xs hover:shadow-md'
-                  : 'bg-linear-to-br from-green-500/10 to-green-600/20 border-green-500/30 hover:from-green-500/20 hover:to-green-600/30'
-              }`}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                    theme === 'light' ? 'bg-green-500/20' : 'bg-green-500/10'
-                  }`}>
-                    <CheckCircle className="w-5 h-5 text-green-500" />
-                  </div>
-                  <div>
-                    <p className={`text-xs ${theme === 'light' ? 'text-green-700' : 'text-green-400'}`}>Success Rate{pageSuffix}</p>
-                    <p className={`text-2xl font-bold ${theme === 'light' ? 'text-green-600' : textPrimary}`}>{stats.successRate}%</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className={`rounded-xl p-4 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-purple-50 to-purple-100 border-purple-200 hover:from-purple-100 hover:to-purple-200 shadow-xs hover:shadow-md'
-                  : 'bg-linear-to-br from-purple-500/10 to-purple-600/20 border-purple-500/30 hover:from-purple-500/20 hover:to-purple-600/30'
-              }`}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                    theme === 'light' ? 'bg-purple-500/20' : 'bg-purple-500/10'
-                  }`}>
-                    <Clock className="w-5 h-5 text-purple-500" />
-                  </div>
-                  <div>
-                    <p className={`text-xs ${theme === 'light' ? 'text-purple-700' : 'text-purple-400'}`}>Avg Duration{pageSuffix}</p>
-                    <p className={`text-2xl font-bold ${theme === 'light' ? 'text-purple-600' : textPrimary}`}>{formatDuration(stats.avgDuration)}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className={`rounded-xl p-4 border transition-all ${
-                theme === 'light'
-                  ? 'bg-linear-to-br from-red-50 to-red-100 border-red-200 hover:from-red-100 hover:to-red-200 shadow-xs hover:shadow-md'
-                  : 'bg-linear-to-br from-red-500/10 to-red-600/20 border-red-500/30 hover:from-red-500/20 hover:to-red-600/30'
-              }`}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                    theme === 'light' ? 'bg-red-500/20' : 'bg-red-500/10'
-                  }`}>
-                    <XCircle className="w-5 h-5 text-red-500" />
-                  </div>
-                  <div>
-                    <p className={`text-xs ${theme === 'light' ? 'text-red-700' : 'text-red-400'}`}>Failed{pageSuffix}</p>
-                    <p className={`text-2xl font-bold ${theme === 'light' ? 'text-red-600' : textPrimary}`}>{stats.failed}</p>
-                  </div>
-                </div>
-              </div>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <SingleStat
+                icon={TrendingUp}
+                label={pagination?.total == null && statsArePageOnly ? 'Runs (this page)' : 'Total Runs'}
+                value={pagination?.total ?? stats.total}
+              />
+              <SingleStat icon={CheckCircle2} label={`Success Rate${pageSuffix}`} value={`${stats.successRate}%`} />
+              <SingleStat icon={Clock} label={`Avg Duration${pageSuffix}`} value={formatDuration(stats.avgDuration)} />
+              <SingleStat
+                icon={XCircle}
+                label={`Failed${pageSuffix}`}
+                value={stats.failed}
+                tone={stats.failed > 0 ? 'text-gl-danger' : undefined}
+              />
             </div>
           )}
 
-          {/* Pipeline Status Distribution Chart */}
           {selectedProject && pipelines.length > 0 && (
-            <div className={`rounded-xl p-6 ${card} ${theme === 'light' ? 'shadow-xs' : ''} `}>
-              <h3 className={`text-lg font-semibold mb-4 flex items-center gap-2 ${textPrimary}`}>
-                <BarChart3 className="w-5 h-5 text-orange-500" />
-                Pipeline Status Distribution{pageSuffix}
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                <ResponsiveContainer width="100%" height={250}>
-                  <PieChart>
-                    <Pie
-                      data={[
-                        { name: 'Success', value: stats.success, color: '#10b981' },
-                        { name: 'Failed', value: stats.failed, color: '#ef4444' },
-                        { name: 'Running', value: stats.running, color: '#3b82f6' },
-                        { name: 'Pending', value: stats.pending, color: '#f59e0b' },
-                      ].filter(d => d.value > 0)}
-                      cx="50%"
-                      cy="50%"
-                      labelLine={false}
-                      label={(entry) => `${entry.name}: ${entry.value}`}
-                      outerRadius={80}
-                      fill="#8884d8"
-                      dataKey="value"
-                    >
-                      {[
-                        { name: 'Success', value: stats.success, color: '#10b981' },
-                        { name: 'Failed', value: stats.failed, color: '#ef4444' },
-                        { name: 'Running', value: stats.running, color: '#3b82f6' },
-                        { name: 'Pending', value: stats.pending, color: '#f59e0b' },
-                      ].filter(d => d.value > 0).map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: theme === 'light' ? '#ffffff' : '#1f2937',
-                        border: `1px solid ${theme === 'light' ? '#e5e7eb' : '#374151'}`,
-                        borderRadius: '8px',
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="flex flex-col justify-center space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-3 h-3 rounded-full bg-green-500"></div>
-                      <span className={`text-sm ${textSecondary}`}>Success</span>
-                    </div>
-                    <span className={`text-sm font-semibold ${textPrimary}`}>{stats.success}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-3 h-3 rounded-full bg-red-500"></div>
-                      <span className={`text-sm ${textSecondary}`}>Failed</span>
-                    </div>
-                    <span className={`text-sm font-semibold ${textPrimary}`}>{stats.failed}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-3 h-3 rounded-full bg-blue-500"></div>
-                      <span className={`text-sm ${textSecondary}`}>Running</span>
-                    </div>
-                    <span className={`text-sm font-semibold ${textPrimary}`}>{stats.running}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-3 h-3 rounded-full bg-orange-500"></div>
-                      <span className={`text-sm ${textSecondary}`}>Pending</span>
-                    </div>
-                    <span className={`text-sm font-semibold ${textPrimary}`}>{stats.pending}</span>
-                  </div>
-                  <div className={`pt-3 border-t ${theme === 'light' ? 'border-gray-200' : 'border-zinc-800'}`}>
-                    <div className="flex items-center justify-between">
-                      <span className={`text-sm font-medium ${textSecondary}`}>Success Rate</span>
-                      <span className={`text-lg font-bold ${parseFloat(stats.successRate as string) >= 80 ? 'text-green-500' : parseFloat(stats.successRate as string) >= 50 ? 'text-orange-500' : 'text-red-500'}`}>
-                        {stats.successRate}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <PipelineStatistics stats={stats} titleSuffix={pageSuffix} />
           )}
 
-          {/* Filters and Actions */}
-          <div className={`flex flex-wrap items-center justify-between gap-4 `}>
-            <div className="flex flex-wrap items-center gap-4">
-              {/* Status Filter */}
+          {/* Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
-                <Filter className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
+                <Filter className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" />
                 <select
                   value={statusFilter}
                   onChange={(e) => handleStatusFilterChange(e.target.value)}
-                  className={`pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
+                  aria-label="Status"
+                  className={selectClass}
+                  style={selectChevron}
                 >
                   <option value="all">All Status</option>
                   <option value="success">Success</option>
@@ -486,13 +376,14 @@ export default function PipelinesTab() {
                 </select>
               </div>
 
-              {/* Date Range Filter */}
               <div className="relative">
-                <Calendar className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
+                <Calendar className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" />
                 <select
                   value={dateRange}
                   onChange={(e) => handleDateRangeChange(e.target.value)}
-                  className={`pl-10 pr-4 py-2 rounded-lg focus:outline-hidden focus:border-orange-500 ${input} ${inputFocus}`}
+                  aria-label="Date range"
+                  className={selectClass}
+                  style={selectChevron}
                 >
                   <option value="1">Last 24 hours</option>
                   <option value="7">Last 7 days</option>
@@ -504,18 +395,19 @@ export default function PipelinesTab() {
             </div>
 
             <button
+              type="button"
               onClick={() => loadPipelines()}
               disabled={isLoading}
-              className="flex items-center gap-2 px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg transition-colors disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-2 rounded-md border border-gl-blue bg-gl-blue px-3 text-sm font-medium text-white hover:border-gl-blue-hover hover:bg-gl-blue-hover disabled:opacity-50"
             >
-              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
               Refresh
             </button>
           </div>
 
           {!selectedPipeline ? (
             <>
-              <div className={`grid grid-cols-1 lg:grid-cols-2 gap-4 `}>
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {pipelines.length > 0 ? (
                   pipelines.map((pipeline) => (
                     <PipelineCard
@@ -526,30 +418,32 @@ export default function PipelinesTab() {
                       onCancel={() => handleCancelPipeline(pipeline)}
                     />
                   ))
+                ) : isLoading ? (
+                  <div className="col-span-full flex items-center justify-center gap-2 py-12 text-sm text-gl-text-subtle">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Loading pipelines...
+                  </div>
                 ) : (
-                  <div className="col-span-full text-center py-12">
-                    <AlertCircle className={`w-16 h-16 mx-auto mb-4 ${
-                      theme === 'light' ? 'text-gray-400' : 'text-zinc-600'
-                    }`} />
-                    <p className={textSecondary}>No pipelines found for selected filters</p>
+                  <div className="col-span-full rounded-lg border border-gl-border bg-gl-card py-12 text-center">
+                    <AlertCircle className="mx-auto mb-3 h-8 w-8 text-gl-text-muted" />
+                    <p className="text-sm text-gl-text-subtle">No pipelines found for selected filters</p>
                   </div>
                 )}
               </div>
 
-              {/* Pagination */}
               {showPagination && (
-                <nav aria-label="Pipeline pages" className="flex flex-wrap items-center justify-center gap-2 mt-6">
+                <nav aria-label="Pipeline pages" className="mt-6 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => goToPage(currentPage - 1)}
                     disabled={currentPage === 1}
-                    className={`px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-orange-500 ${pageButtonIdle}`}
+                    className={pageButton}
                   >
                     Previous
                   </button>
 
                   {totalPages !== null && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1">
                       {pageWindow(currentPage, totalPages).map((pageNum) => (
                         <button
                           type="button"
@@ -557,9 +451,11 @@ export default function PipelinesTab() {
                           onClick={() => goToPage(pageNum)}
                           aria-label={`Page ${pageNum}`}
                           aria-current={currentPage === pageNum ? 'page' : undefined}
-                          className={`w-10 h-10 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-orange-500 ${
-                            currentPage === pageNum ? 'bg-orange-500 text-white' : pageButtonIdle
-                          }`}
+                          className={cn(
+                            pageButton,
+                            'tabular px-2',
+                            currentPage === pageNum && 'border-gl-blue bg-gl-blue text-white hover:bg-gl-blue-hover',
+                          )}
                         >
                           {pageNum}
                         </button>
@@ -571,12 +467,12 @@ export default function PipelinesTab() {
                     type="button"
                     onClick={() => goToPage(currentPage + 1)}
                     disabled={!hasNextPage}
-                    className={`px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-orange-500 ${pageButtonIdle}`}
+                    className={pageButton}
                   >
                     Next
                   </button>
 
-                  <span className={`ml-4 ${textSecondary}`} aria-live="polite">
+                  <span className="tabular ml-3 text-sm text-gl-text-subtle" aria-live="polite">
                     {totalPages !== null ? `Page ${currentPage} of ${totalPages}` : `Page ${currentPage}`}
                     {pagination?.total != null && ` · ${pagination.total} pipelines`}
                   </span>
@@ -585,41 +481,33 @@ export default function PipelinesTab() {
             </>
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
-                  onClick={() => {
-                    setSelectedPipeline(null);
-                    setJobs([]);
-                  }}
-                  className="text-orange-500 hover:text-orange-400 transition-colors"
+                  type="button"
+                  onClick={backToPipelines}
+                  className="inline-flex items-center gap-1 text-sm text-gl-link hover:underline"
                 >
-                  ← Back to pipelines
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to pipelines
                 </button>
-                <h3 className={`text-lg font-semibold ${textPrimary}`}>
-                  Pipeline #{selectedPipeline.id} - Jobs
+                <h3 className="text-base font-semibold text-gl-text">
+                  Pipeline <span className="tabular">#{selectedPipeline.id}</span> - Jobs
                 </h3>
               </div>
 
-              {isLoading ? (
-                <div className="flex items-center justify-center py-12">
-                  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500"></div>
+              {jobsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-sm text-gl-text-subtle">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading jobs...
                 </div>
               ) : jobs.length > 0 ? (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {jobs.map((job) => (
-                    <JobCard
-                      key={job.id}
-                      job={job}
-                      onViewLogs={() => loadJobLogs(job)}
-                    />
-                  ))}
+                <div className="rounded-lg border border-gl-border bg-gl-card p-4">
+                  <PipelineVisualization jobs={jobs} onJobClick={setSelectedJob} onViewLogs={setSelectedJob} />
                 </div>
               ) : (
-                <div className="text-center py-12">
-                  <AlertCircle className={`w-16 h-16 mx-auto mb-4 ${
-                    theme === 'light' ? 'text-gray-400' : 'text-zinc-600'
-                  }`} />
-                  <p className={textSecondary}>No jobs found for this pipeline</p>
+                <div className="rounded-lg border border-gl-border bg-gl-card py-12 text-center">
+                  <AlertCircle className="mx-auto mb-3 h-8 w-8 text-gl-text-muted" />
+                  <p className="text-sm text-gl-text-subtle">No jobs found for this pipeline</p>
                 </div>
               )}
             </div>
@@ -627,15 +515,15 @@ export default function PipelinesTab() {
         </div>
       </div>
 
-      {selectedJob && logs && (
-        <LogViewer
-          logs={logs}
-          jobName={selectedJob.name}
-          onClose={() => {
-            setSelectedJob(null);
-            setLogs('');
-          }}
-        />
+      {selectedJob && (jobLog.logs !== null || jobLog.failed) && (
+        <Suspense fallback={null}>
+          <LogViewer
+            logs={jobLog.logs ?? 'Failed to load logs'}
+            jobName={selectedJob.name}
+            jobStatus={jobLog.status}
+            onClose={closeLog}
+          />
+        </Suspense>
       )}
     </div>
   );
