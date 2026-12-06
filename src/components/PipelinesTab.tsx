@@ -253,7 +253,7 @@ export default function PipelinesTab() {
       pending: pendingCount,
       avgDuration: pipelinesWithDuration.length > 0
         ? pipelinesWithDuration.reduce((sum, p) => sum + (p.duration || 0), 0) / pipelinesWithDuration.length
-        : 0,
+        : null,
       successRate: pipelines.length > 0
         ? formatPercentage((successCount / pipelines.length) * 100)
         : '0',
@@ -341,7 +341,7 @@ export default function PipelinesTab() {
                 value={pagination?.total ?? stats.total}
               />
               <SingleStat icon={CheckCircle2} label={`Success Rate${pageSuffix}`} value={`${stats.successRate}%`} />
-              <SingleStat icon={Clock} label={`Avg Duration${pageSuffix}`} value={formatDuration(stats.avgDuration)} />
+              <SingleStat icon={Clock} label={`Avg Duration${pageSuffix}`} value={stats.avgDuration === null ? '—' : formatDuration(stats.avgDuration)} />
               <SingleStat
                 icon={XCircle}
                 label={`Failed${pageSuffix}`}

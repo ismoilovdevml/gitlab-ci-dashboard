@@ -39,9 +39,15 @@ function ActionButton({ title, onClick, children }: { title: string; onClick: ()
   );
 }
 
-/** Stages in the order their first job was created, like GitLab's pipeline graph. */
-function groupByStage(jobs: Job[]): Array<[string, Job[]]> {
-  const sorted = [...jobs].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+/**
+ * Stages in the order their first job was created, like GitLab's pipeline graph.
+ * Jobs of one pipeline share a creation time and the API lists them newest
+ * first, so ties fall back to the job id, which GitLab assigns in stage order.
+ */
+export function groupByStage(jobs: Job[]): Array<[string, Job[]]> {
+  const sorted = [...jobs].sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || a.id - b.id,
+  );
   const stages = new Map<string, Job[]>();
   for (const job of sorted) {
     const stage = job.stage || 'default';

@@ -1,5 +1,5 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import PipelineVisualization from '../PipelineVisualization';
+import PipelineVisualization, { groupByStage } from '../PipelineVisualization';
 import { makeJob } from '../__fixtures__/gitlab';
 
 function renderWith(status: string) {
@@ -56,5 +56,20 @@ describe('PipelineVisualization job actions', () => {
     );
 
     expect(screen.queryByTitle('Run job')).not.toBeInTheDocument();
+  });
+});
+
+describe('groupByStage', () => {
+  it('orders stages by job id when jobs share a creation time (API lists newest first)', () => {
+    const at = '2026-12-06T07:00:00Z';
+    const jobs = [
+      makeJob({ id: 14, name: 'sast', stage: 'security', created_at: at }),
+      makeJob({ id: 13, name: 'integration', stage: 'test', created_at: at }),
+      makeJob({ id: 12, name: 'unit', stage: 'test', created_at: at }),
+      makeJob({ id: 11, name: 'build', stage: 'build', created_at: at }),
+    ];
+    const stages = groupByStage(jobs);
+    expect(stages.map(([name]) => name)).toEqual(['build', 'test', 'security']);
+    expect(stages[1][1].map((j) => j.name)).toEqual(['unit', 'integration']);
   });
 });
