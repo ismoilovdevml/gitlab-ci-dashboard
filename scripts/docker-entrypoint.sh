@@ -6,13 +6,13 @@ set -e
 cd /app
 
 echo "Running database migrations..."
-if ! ./node_modules/.bin/tsx prisma/migrate.ts; then
+if ! node prisma/migrate.js; then
   echo "ERROR: database migration failed; not starting the app. See the log above." >&2
   exit 1
 fi
 
 echo "Creating admin user if missing..."
-if ! ./node_modules/.bin/tsx prisma/seed.ts; then
+if ! node prisma/seed.js; then
   echo "WARNING: admin user seed failed; starting anyway." >&2
 fi
 
