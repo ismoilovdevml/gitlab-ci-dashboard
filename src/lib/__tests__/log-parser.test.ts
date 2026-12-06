@@ -7,6 +7,7 @@ import {
   parseJobLog,
   parseJobLogCached,
   resetLogParserCache,
+  stripTraceTimestamps,
 } from '@/lib/log-parser';
 
 const E = '\x1b';
@@ -332,5 +333,40 @@ describe('helpers', () => {
     expect(lineMatches(line, 'broke', 'error')).toBe(true);
     expect(lineMatches(line, 'broke', 'warning')).toBe(false);
     expect(lineMatches(line, 'missing', 'all')).toBe(false);
+  });
+});
+
+describe('runner timestamps (gitlab-runner 17+)', () => {
+  // Same trace as RUNNER_TRACE in the timestamped format: every line carries
+  // `<RFC3339> <stream><O|E>` and a `+` marks a continuation of the previous line.
+  const ts = (n: number, kind = ' ', stream = '00O') => `2026-12-06T07:26:${String(n).padStart(2, '0')}.465082Z ${stream}${kind}`;
+  const rows = RUNNER_TRACE.split('\n');
+  const stamped = [
+    ts(1) + rows[0],
+    ts(2) + rows[1],
+    // A section header split across a line and its continuation.
+    ts(3) + `section_start:1727000000:prepare_executor\r${E}[0K`,
+    ts(3, '+') + `${E}[0K${E}[36;1mPreparing the "docker" executor${E}[0;m${E}[0;m`,
+    ...rows.slice(3, 13).map((row, i) => ts(4 + i) + row),
+    ts(20, ' ', '01E') + rows[13],
+    ts(21) + rows[14],
+    '',
+  ].join('\n');
+
+  it('drops the prefixes and joins continuation lines', () => {
+    expect(stripTraceTimestamps(stamped)).toBe(RUNNER_TRACE + '\n');
+  });
+
+  it('parses a timestamped trace exactly like the classic one', () => {
+    const classic = parseJobLog(RUNNER_TRACE);
+    const parsed = parseJobLog(stamped);
+    expect(parsed.lines.map((l) => l.text)).toEqual(classic.lines.map((l) => l.text));
+    expect(parsed.sections).toEqual(classic.sections);
+    resetLogParserCache();
+    expect(parseJobLogCached(stamped).lines.map((l) => l.text)).toEqual(classic.lines.map((l) => l.text));
+  });
+
+  it('leaves classic traces untouched', () => {
+    expect(stripTraceTimestamps(RUNNER_TRACE)).toBe(RUNNER_TRACE);
   });
 });
