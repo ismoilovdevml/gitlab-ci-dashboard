@@ -42,7 +42,7 @@ describe('PwaProvider', () => {
     expect(providerProps).toHaveBeenCalledWith(expect.objectContaining({ disable: true }));
   });
 
-  it('registers the Serwist worker as a classic script and renders children', () => {
+  it('registers the Serwist worker as a classic script for the whole app and renders children', () => {
     render(
       <PwaProvider>
         <p>dashboard</p>
@@ -51,7 +51,11 @@ describe('PwaProvider', () => {
 
     expect(screen.getByText('dashboard')).toBeInTheDocument();
     expect(providerProps).toHaveBeenCalledWith(
-      expect.objectContaining({ swUrl: SW_URL, disable: false, options: { type: 'classic' } }),
+      expect.objectContaining({
+        swUrl: SW_URL,
+        disable: false,
+        options: { type: 'classic', scope: '/' },
+      }),
     );
     expect(SW_URL).toBe('/serwist/sw.js');
   });
