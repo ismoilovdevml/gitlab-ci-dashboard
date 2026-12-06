@@ -114,7 +114,7 @@ describe('JobLogContent', () => {
 
   it('says so when there is no log', () => {
     renderLog('');
-    expect(screen.getByText('No logs available')).toBeInTheDocument();
+    expect(screen.getByText('No log output yet')).toBeInTheDocument();
   });
 
   it('only mounts the rows in view for a 100k-line log', () => {

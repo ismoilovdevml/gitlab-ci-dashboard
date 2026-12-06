@@ -1,53 +1,39 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { X, Download, Maximize2, Search } from 'lucide-react';
-import { useTheme } from '@/hooks/useTheme';
+import { ArrowDownToLine, Download, Maximize2, Minimize2, Search, X } from 'lucide-react';
 import { type LogFilterLevel, lineMatches, parseJobLogCached } from '@/lib/log-parser';
+import { cn } from '@/lib/utils';
 import JobLogContent from './JobLogContent';
 
 interface LogViewerProps {
+  /** Current trace. The owner keeps it fresh; this viewer never fetches on its own. */
   logs: string;
   jobName: string;
   jobStatus?: string;
-  projectId?: number;
-  jobId?: number;
   onClose: () => void;
-  onRefreshLogs?: () => Promise<void>;
 }
 
-export default function LogViewer({
-  logs,
-  jobName,
-  jobStatus,
-  onClose,
-  onRefreshLogs
-}: LogViewerProps) {
-  const { theme, textPrimary, textSecondary } = useTheme();
+const FILTERS: Array<{ level: LogFilterLevel; label: string }> = [
+  { level: 'all', label: 'All' },
+  { level: 'error', label: 'Errors' },
+  { level: 'warning', label: 'Warnings' },
+  { level: 'info', label: 'Info' },
+];
+
+const iconButton =
+  'inline-flex h-8 w-8 items-center justify-center rounded-md border border-gl-border-strong bg-gl-raised text-gl-text hover:bg-gl-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gl-focus';
+
+export default function LogViewer({ logs, jobName, jobStatus, onClose }: LogViewerProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterLevel, setFilterLevel] = useState<LogFilterLevel>('all');
   const [autoScroll, setAutoScroll] = useState(true);
   const isLive = jobStatus === 'running';
 
-  // Auto-refresh for running jobs
-  useEffect(() => {
-    if (isLive && onRefreshLogs) {
-      const interval = setInterval(() => {
-        onRefreshLogs();
-      }, 3000); // Refresh every 3 seconds
-
-      return () => clearInterval(interval);
-    }
-
-    return undefined;
-  }, [isLive, onRefreshLogs]);
-
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
@@ -79,193 +65,116 @@ export default function LogViewer({
 
   return (
     <>
-      {/* Backdrop overlay */}
-      <div
-        className={`fixed inset-0 z-1000 backdrop-blur-xs ${
-          theme === 'light' ? 'bg-black/50' : 'bg-black/80'
-        }`}
-        onClick={onClose}
-      />
+      <div className="fixed inset-0 z-1000 bg-black/50" onClick={onClose} />
 
-      {/* Modal container */}
-      <div className="fixed inset-0 z-1000 flex items-center justify-center p-4 pointer-events-none">
-        <div className={`rounded-xl flex flex-col pointer-events-auto ${
-          isFullscreen ? 'w-full h-full' : 'w-full max-w-7xl h-[85vh]'
-        } ${
-          theme === 'light' ? 'bg-white border border-[#d2d2d7] shadow-2xl' : 'bg-zinc-900 border border-zinc-800'
-        }`}>
+      <div className="pointer-events-none fixed inset-0 z-1000 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Job log: ${jobName}`}
+          className={cn(
+            'pointer-events-auto flex flex-col overflow-hidden rounded-lg border border-gl-border bg-gl-raised shadow-lg',
+            isFullscreen ? 'h-full w-full' : 'h-[85vh] w-full max-w-7xl',
+          )}
+        >
           {/* Header */}
-        <div className={`p-4 border-b ${theme === 'light' ? 'border-[#d2d2d7]/50' : 'border-zinc-800'}`}>
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <div className="flex items-center gap-3">
-                <h2 className={`font-semibold text-lg ${textPrimary}`}>Job Logs: {jobName}</h2>
+          <div className="flex items-start justify-between gap-3 border-b border-gl-border px-4 py-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-base font-semibold text-gl-text">Job Logs: {jobName}</h2>
                 {isLive && (
-                  <div className="flex items-center gap-2 px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full">
-                    <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></span>
-                    <span className="text-blue-400 text-xs font-medium">LIVE</span>
-                  </div>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-gl-info-bg px-2 py-0.5 text-xs font-semibold text-gl-info">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gl-info" />
+                    Live
+                  </span>
                 )}
               </div>
-              <div className="flex items-center gap-4 mt-1 text-xs">
-                <span className={textSecondary}>
+              <div className="tabular mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gl-text-subtle">
+                <span>
                   {matchCount} / {parsed.lines.length} lines
                 </span>
-                {errorCount > 0 && (
-                  <span className="text-red-400 flex items-center gap-1">
-                    <span className="w-2 h-2 bg-red-500 rounded-full"></span>
-                    {errorCount} errors
-                  </span>
-                )}
-                {warningCount > 0 && (
-                  <span className="text-yellow-400 flex items-center gap-1">
-                    <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
-                    {warningCount} warnings
-                  </span>
-                )}
-                {isLive && (
-                  <span className="text-blue-400 flex items-center gap-1">
-                    <span className="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></span>
-                    Auto-refresh (3s)
-                  </span>
-                )}
+                {errorCount > 0 && <span className="text-gl-danger">{errorCount} errors</span>}
+                {warningCount > 0 && <span className="text-gl-warning">{warningCount} warnings</span>}
+                {isLive && <span className="text-gl-info">Auto-refresh (3s)</span>}
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              {isLive && (
-                <button
-                  onClick={() => setAutoScroll(!autoScroll)}
-                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                    autoScroll
-                      ? 'bg-blue-500 text-white'
-                      : theme === 'light'
-                      ? 'bg-[#f5f5f7] text-[#6e6e73] hover:bg-[#e8e8ed]'
-                      : 'bg-zinc-800 text-zinc-400 hover:text-white'
-                  }`}
-                  title="Auto-scroll to bottom"
-                >
-                  {autoScroll ? '📌 Auto-scroll ON' : '📌 Auto-scroll OFF'}
-                </button>
-              )}
-              <button
-                onClick={downloadLogs}
-                className={`p-2 rounded-lg transition-colors ${
-                  theme === 'light'
-                    ? 'bg-[#f5f5f7] text-[#6e6e73] hover:bg-[#e8e8ed]'
-                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-white'
-                }`}
-                title="Download logs"
-              >
-                <Download className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setIsFullscreen(!isFullscreen)}
-                className={`p-2 rounded-lg transition-colors ${
-                  theme === 'light'
-                    ? 'bg-[#f5f5f7] text-[#6e6e73] hover:bg-[#e8e8ed]'
-                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-white'
-                }`}
-                title="Toggle fullscreen"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-              <button
-                onClick={onClose}
-                className={`p-2 rounded-lg transition-colors ${
-                  theme === 'light'
-                    ? 'bg-[#f5f5f7] text-[#6e6e73] hover:bg-[#e8e8ed]'
-                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-white'
-                }`}
-                title="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button type="button" onClick={onClose} className={iconButton} title="Close" aria-label="Close">
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
-          {/* Filters and Search */}
-          <div className="flex items-center gap-3">
-            {/* Search */}
-            <div className="relative flex-1">
-              <Search className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${textSecondary}`} />
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-gl-border bg-gl-subtle px-4 py-2">
+            <div className="relative min-w-48 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gl-text-muted" />
               <input
                 type="text"
                 placeholder="Search in logs..."
                 aria-label="Search in logs"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className={`w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:outline-hidden focus:border-orange-500 ${
-                  theme === 'light'
-                    ? 'bg-[#f5f5f7] border-[#d2d2d7] text-[#1d1d1f] placeholder-[#86868b]'
-                    : 'bg-zinc-800 border-zinc-700 text-white placeholder-zinc-500'
-                }`}
+                className="h-8 w-full rounded-md border border-gl-border-strong bg-gl-raised pl-8 pr-3 text-sm text-gl-text placeholder-gl-text-muted focus:border-gl-focus focus:outline-none focus:ring-2 focus:ring-gl-focus/30"
               />
             </div>
 
-            {/* Filter Buttons */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setFilterLevel('all')}
-                className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  filterLevel === 'all'
-                    ? 'bg-orange-500 text-white'
-                    : theme === 'light'
-                    ? 'bg-[#f5f5f7] text-[#6e6e73] hover:bg-[#e8e8ed]'
-                    : 'bg-zinc-800 text-zinc-400 hover:text-white'
-                }`}
-              >
-                All
+            <div role="group" aria-label="Filter log lines" className="inline-flex overflow-hidden rounded-md border border-gl-border-strong">
+              {FILTERS.map(({ level, label }, i) => (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => setFilterLevel(level)}
+                  aria-pressed={filterLevel === level}
+                  className={cn(
+                    'h-8 px-3 text-sm focus-visible:relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gl-focus',
+                    i > 0 && 'border-l border-gl-border-strong',
+                    filterLevel === level
+                      ? 'bg-gl-selected font-semibold text-gl-text'
+                      : 'bg-gl-raised text-gl-text-subtle hover:bg-gl-hover',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="ml-auto flex items-center gap-2">
+              {isLive && (
+                <button
+                  type="button"
+                  onClick={() => setAutoScroll((on) => !on)}
+                  aria-pressed={autoScroll}
+                  className={cn(iconButton, autoScroll && 'border-gl-blue bg-gl-blue-subtle text-gl-link')}
+                  title="Auto-scroll to bottom"
+                >
+                  <ArrowDownToLine className="h-4 w-4" />
+                  <span className="sr-only">Follow log output</span>
+                </button>
+              )}
+              <button type="button" onClick={downloadLogs} className={iconButton} title="Download logs" aria-label="Download logs">
+                <Download className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setFilterLevel('error')}
-                className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  filterLevel === 'error'
-                    ? 'bg-red-500 text-white'
-                    : theme === 'light'
-                    ? 'bg-[#f5f5f7] text-red-500 hover:bg-red-50'
-                    : 'bg-zinc-800 text-red-400 hover:bg-red-500/20'
-                }`}
+                type="button"
+                onClick={() => setIsFullscreen((on) => !on)}
+                className={iconButton}
+                title="Toggle fullscreen"
+                aria-label="Toggle fullscreen"
               >
-                Errors
-              </button>
-              <button
-                onClick={() => setFilterLevel('warning')}
-                className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  filterLevel === 'warning'
-                    ? 'bg-yellow-500 text-white'
-                    : theme === 'light'
-                    ? 'bg-[#f5f5f7] text-yellow-600 hover:bg-yellow-50'
-                    : 'bg-zinc-800 text-yellow-400 hover:bg-yellow-500/20'
-                }`}
-              >
-                Warnings
-              </button>
-              <button
-                onClick={() => setFilterLevel('info')}
-                className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  filterLevel === 'info'
-                    ? 'bg-blue-500 text-white'
-                    : theme === 'light'
-                    ? 'bg-[#f5f5f7] text-blue-600 hover:bg-blue-50'
-                    : 'bg-zinc-800 text-blue-400 hover:bg-blue-500/20'
-                }`}
-              >
-                Info
+                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
               </button>
             </div>
           </div>
-        </div>
 
-        {/* Log Content */}
-        <div className="min-h-0 flex-1 overflow-hidden rounded-b-xl">
-          <JobLogContent
-            id="log-container"
-            log={parsed}
-            searchTerm={searchTerm}
-            filterLevel={filterLevel}
-            follow={isLive && autoScroll}
-          />
-        </div>
+          {/* Log */}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <JobLogContent
+              id="log-container"
+              log={parsed}
+              searchTerm={searchTerm}
+              filterLevel={filterLevel}
+              follow={isLive && autoScroll}
+            />
+          </div>
         </div>
       </div>
     </>

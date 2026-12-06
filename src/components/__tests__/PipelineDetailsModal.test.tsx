@@ -7,9 +7,21 @@ import type { Job } from '@/lib/gitlab-api';
 const mockGetPipelineJobs = jest.fn();
 const mockRetryJob = jest.fn();
 const mockPlayJob = jest.fn();
+const mockGetPipeline = jest.fn();
+const mockRetryPipeline = jest.fn();
+const mockCancelPipeline = jest.fn();
+const mockGetJobTrace = jest.fn();
 jest.mock('@/lib/gitlab-api', () => ({
   getGitLabAPIAsync: jest.fn(() =>
-    Promise.resolve({ getPipelineJobs: mockGetPipelineJobs, retryJob: mockRetryJob, playJob: mockPlayJob })
+    Promise.resolve({
+      getPipelineJobs: mockGetPipelineJobs,
+      retryJob: mockRetryJob,
+      playJob: mockPlayJob,
+      getPipeline: mockGetPipeline,
+      retryPipeline: mockRetryPipeline,
+      cancelPipeline: mockCancelPipeline,
+      getJobTrace: mockGetJobTrace,
+    })
   ),
 }));
 
@@ -90,5 +102,70 @@ describe('PipelineDetailsModal', () => {
       type: 'success',
       title: 'Job Started',
     });
+  });
+  describe('pipeline actions', () => {
+    // jsdom does not implement navigation, so a reload shows up as a "Not implemented" error.
+    let consoleError: jest.SpyInstance;
+    beforeEach(() => {
+      consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      const navigation = consoleError.mock.calls.flat().map(String).filter((m) => /navigation/i.test(m));
+      expect(navigation).toEqual([]);
+      consoleError.mockRestore();
+    });
+
+    it('refetches the pipeline and its jobs after a retry instead of reloading the page', async () => {
+      const failed = makePipeline({ id: 100, project_id: 1, status: 'failed' });
+      mockGetPipelineJobs.mockResolvedValueOnce([makeJob({ id: 1, name: 'compile', status: 'failed' })]);
+      mockRetryPipeline.mockResolvedValue({});
+      mockGetPipeline.mockResolvedValue({ ...failed, status: 'running' });
+      const onPipelineChange = jest.fn();
+
+      render(<PipelineDetailsModal pipeline={failed} projectId={1} onClose={jest.fn()} onPipelineChange={onPipelineChange} />);
+      expect(await screen.findByText('Pipeline Jobs (1)')).toBeInTheDocument();
+
+      mockGetPipelineJobs.mockResolvedValueOnce([
+        makeJob({ id: 1, name: 'compile', status: 'running' }),
+        makeJob({ id: 2, name: 'lint', status: 'pending' }),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+      expect(await screen.findByText('Pipeline Jobs (2)')).toBeInTheDocument();
+      expect(mockRetryPipeline).toHaveBeenCalledWith(1, 100);
+      expect(mockGetPipeline).toHaveBeenCalledWith(1, 100);
+      expect(onPipelineChange).toHaveBeenCalledWith(expect.objectContaining({ id: 100, status: 'running' }));
+      // The header follows the refetched status: retry is gone, cancel is offered.
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+      expect(useDashboardStore.getState().notifications[0]).toMatchObject({ title: 'Pipeline Retrying' });
+    });
+
+    it('refetches after a cancel', async () => {
+      const running = makePipeline({ id: 100, project_id: 1, status: 'running' });
+      mockGetPipelineJobs.mockResolvedValue([makeJob({ id: 1, status: 'running' })]);
+      mockCancelPipeline.mockResolvedValue({});
+      mockGetPipeline.mockResolvedValue({ ...running, status: 'canceled' });
+
+      render(<PipelineDetailsModal pipeline={running} projectId={1} onClose={jest.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument());
+      expect(mockCancelPipeline).toHaveBeenCalledWith(1, 100);
+      expect(mockGetPipelineJobs).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Canceled')).toBeInTheDocument();
+    });
+  });
+
+  it('opens the log of a job that has no output yet', async () => {
+    mockGetPipelineJobs.mockResolvedValue([makeJob({ id: 7, name: 'deploy', status: 'success' })]);
+    mockGetJobTrace.mockResolvedValue('');
+
+    render(<PipelineDetailsModal pipeline={pipeline} projectId={1} onClose={jest.fn()} />);
+    fireEvent.click(await screen.findByTitle('View logs'));
+
+    expect(await screen.findByText('Job Logs: deploy')).toBeInTheDocument();
+    expect(screen.getByText('No log output yet')).toBeInTheDocument();
+    expect(mockGetJobTrace).toHaveBeenCalledWith(1, 7);
   });
 });

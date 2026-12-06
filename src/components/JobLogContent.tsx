@@ -11,7 +11,6 @@ import {
   useState,
 } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/utils';
 import {
   type AnsiStyle,
@@ -98,7 +97,7 @@ function renderSegments(segments: LogSegment[], lowerTerm: string, text: string)
       } else {
         const stop = Math.min(range[1], end);
         pieces.push(
-          <mark key={pos} className="rounded-sm bg-yellow-500 text-black">
+          <mark key={pos} className="rounded-sm bg-[#e9be74] text-[#18171d]">
             {seg.text.slice(pos - offset, stop - offset)}
           </mark>,
         );
@@ -119,9 +118,10 @@ function renderSegments(segments: LogSegment[], lowerTerm: string, text: string)
   return out;
 }
 
+// The job log is a dark terminal in both themes (GitLab `bg-gl-log`, #18171d).
 const LEVEL_TINT: Partial<Record<LogLine['level'], string>> = {
-  error: 'bg-red-500/10',
-  warning: 'bg-yellow-500/10',
+  error: 'bg-[#f57f6c]/10',
+  warning: 'bg-[#e9be74]/10',
 };
 
 export default function JobLogContent({
@@ -132,8 +132,6 @@ export default function JobLogContent({
   id,
   className,
 }: JobLogContentProps) {
-  const { theme } = useTheme();
-  const surface = theme === 'light' ? 'bg-[#1d1d1f]' : 'bg-black';
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(FALLBACK_VIEWPORT);
@@ -215,7 +213,7 @@ export default function JobLogContent({
     const content = renderSegments(line.segments, lowerTerm, line.text);
     const gutter = (
       <span
-        className={cn('sticky left-0 z-10 shrink-0 select-none pr-3 text-right text-zinc-600', surface)}
+        className="sticky left-0 z-10 shrink-0 select-none bg-gl-log pr-3 text-right text-[#89888d]"
         style={{ width: gutterWidth }}
       >
         {line.lineNumber}
@@ -236,7 +234,7 @@ export default function JobLogContent({
           type="button"
           aria-expanded={!collapsed}
           onClick={() => toggle(section.id)}
-          className="flex w-max min-w-full items-center text-left hover:bg-zinc-800/60 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-500"
+          className="flex w-max min-w-full items-center text-left hover:bg-white/5 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gl-focus"
           style={{ height: LOG_ROW_HEIGHT }}
           data-testid="log-section-header"
         >
@@ -244,12 +242,12 @@ export default function JobLogContent({
           <span className="flex items-center whitespace-pre" style={indent}>
             <ChevronRight
               aria-hidden="true"
-              className={cn('mr-1 h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform', !collapsed && 'rotate-90')}
+              className={cn('mr-1 h-3.5 w-3.5 shrink-0 text-[#89888d] transition-transform', !collapsed && 'rotate-90')}
             />
             {content}
           </span>
           {duration && (
-            <span className="ml-auto shrink-0 pl-6 pr-4 tabular-nums text-zinc-500" title="Section duration">
+            <span className="tabular ml-auto shrink-0 pl-6 pr-4 text-[#89888d]" title="Section duration">
               {duration}
             </span>
           )}
@@ -260,7 +258,7 @@ export default function JobLogContent({
     return (
       <div
         key={index}
-        className={cn('flex w-max min-w-full items-center hover:bg-zinc-800/50', LEVEL_TINT[line.level])}
+        className={cn('flex w-max min-w-full items-center hover:bg-white/5', LEVEL_TINT[line.level])}
         style={{ height: LOG_ROW_HEIGHT }}
         data-testid="log-line"
       >
@@ -277,14 +275,14 @@ export default function JobLogContent({
       ref={scrollRef}
       id={id}
       onScroll={onScroll}
-      className={cn('h-full overflow-auto font-mono text-xs text-zinc-300', surface, className)}
+      className={cn('h-full overflow-auto bg-gl-log font-mono text-[13px] text-[#ececef]', className)}
       style={{ lineHeight: `${LOG_ROW_HEIGHT}px` }}
       data-testid="log-scroll"
     >
       {log.lines.length === 0 ? (
-        <div className="py-8 text-center text-zinc-500">No logs available</div>
+        <div className="py-8 text-center font-sans text-sm text-[#89888d]">No log output yet</div>
       ) : rows.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-zinc-500">No logs match your filters</div>
+        <div className="flex h-full items-center justify-center font-sans text-sm text-[#89888d]">No logs match your filters</div>
       ) : (
         <div className="relative w-max min-w-full" style={{ height: rows.length * LOG_ROW_HEIGHT }}>
           <div className="w-max min-w-full" style={{ transform: `translateY(${first * LOG_ROW_HEIGHT}px)` }}>
